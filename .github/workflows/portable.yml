@@ -1,0 +1,50 @@
+name: Single-file Linux installer
+on:
+  push:
+    branches: [v2-official-launcher]
+    paths: ['hybrid/portable.py', 'hybrid/build_portable.py', 'hybrid/install.sh', '.github/workflows/portable.yml']
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y python3-tk desktop-file-utils
+      - name: Reproducible single-file package
+        run: |
+          python3 hybrid/build_portable.py --output dist
+          python3 hybrid/build_portable.py --output second
+          cmp dist/*.pyz second/*.pyz
+          (cd dist && sha256sum -c *.sha256)
+          dist/*.pyz --version
+      - name: Test actual fresh install, repeat install, update and newer-version preservation
+        run: |
+          export XDG_DATA_HOME="$(mktemp -d)"
+          dist/*.pyz --install
+          app="$XDG_DATA_HOME/firestorm-hybrid-app"
+          data="$XDG_DATA_HOME/firestorm-hybrid"
+          test -x "$app/firestorm-play"
+          desktop-file-validate "$XDG_DATA_HOME/applications/firestorm-hybrid-play.desktop"
+          cp "$app/launcher.py" "$RUNNER_TEMP/expected.py"
+          mkdir -p "$data/prefix"
+          echo preserve > "$data/prefix/sentinel"
+          dist/*.pyz --install
+          cmp "$app/launcher.py" "$RUNNER_TEMP/expected.py"
+          sed -i 's/^VERSION = .*/VERSION = "2.0.0-alpha.1"/' "$app/launcher.py"
+          dist/*.pyz --install
+          cmp "$app/launcher.py" "$RUNNER_TEMP/expected.py"
+          grep -F '2.0.0-alpha.1"' "$app/launcher.previous.py"
+          sed -i 's/^VERSION = .*/VERSION = "999.0.0"/' "$app/launcher.py"
+          dist/*.pyz --install
+          grep -F '999.0.0' "$app/launcher.py"
+          grep -Fx preserve "$data/prefix/sentinel"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firestorm-single-file-linux
+          path: |
+            dist/*.pyz
+            dist/*.pyz.sha256
+          if-no-files-found: error
