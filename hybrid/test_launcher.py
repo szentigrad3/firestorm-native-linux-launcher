@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from launcher import Manager, check_pe, gpu_inventory, distro_id
+from launcher import Manager, check_pe, gpu_inventory, distro_id, find_update, version_key
 
 def fake_pe(path):
     header = bytearray(128)
@@ -184,5 +184,20 @@ class Tests(unittest.TestCase):
         self.assertNotIn("/private/custom/Proton", content)
         self.assertNotIn(str(self.manager.root), content)
         self.assertEqual(report.stat().st_mode & 0o777, 0o600)
+    def test_version_ordering(self):
+        self.assertLess(version_key("2.0.0-alpha.9"), version_key("2.0.0-alpha.10"))
+        self.assertLess(version_key("2.0.0-rc.1"), version_key("v2.0.0"))
+        self.assertIsNone(version_key("v2.0.0/invalid"))
+    def test_update_filtering(self):
+        def release(tag, preview=False, draft=False, package=True):
+            name = "firestorm-hybrid-" + tag.removeprefix("v") + ".tar.gz"
+            return {"tag_name": tag, "prerelease": preview, "draft": draft,
+                    "assets": [{"name": name}, {"name": name + ".sha256"}] if package else []}
+        releases = [release("v1.0.1"), release("v2.0.0-alpha.10", True),
+                    release("v2.0.0", package=False), release("v3.0.0", draft=True)]
+        self.assertIsNone(find_update(releases, "2.0.0-alpha.6"))
+        self.assertEqual(find_update(releases, "2.0.0-alpha.6", preview=True)["version"], "v2.0.0-alpha.10")
+        releases.append(release("v2.0.0"))
+        self.assertEqual(find_update(releases, "2.0.0-alpha.6")["version"], "v2.0.0")
 if __name__ == "__main__":
     unittest.main()
