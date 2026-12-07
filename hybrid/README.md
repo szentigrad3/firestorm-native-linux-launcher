@@ -168,3 +168,16 @@ This package-only follow-up deliberately retains Alpha 11's launcher version and
 The user-local installer adds a separate **Firestorm Linux Updates** application-menu entry. It opens the graphical wrapper updater with a stable-only default, an explicit preview checkbox, a manual check and an installation confirmation. Alternatively run `python3 ~/.local/share/firestorm-hybrid-app/update.py --gui`. No unattended update or official Firestorm account access is involved.
 
 CI exercises the actual installed updater against a locally built release fixture (network bytes are mocked), including corrupted package rejection, refusal while a managed session is active, replacement, rollback and preservation of a prefix sentinel and settings. It also validates the updater desktop entry and opens its real Tk widgets under Xvfb. No public release is required for these tests.
+
+### User-local UMU bootstrap
+
+The installed desktop shortcut now starts through setup_runtime.py. If no system UMU is available, it offers to download the upstream 1.4.4 standalone zipapp (430080 bytes, pinned SHA-256) into Firestorm's private data directory. It validates the archive, copies only the regular umu-run zipapp, rewrites its Python shebang for the local interpreter and checks --version before atomic installation. System UMU takes precedence. No sudo, system package changes or shell profile edits are performed.
+
+```sh
+python3 hybrid/setup_runtime.py install-umu
+python3 hybrid/setup_runtime.py doctor
+python3 hybrid/setup_runtime.py start install
+python3 hybrid/setup_runtime.py start launch
+```
+
+Use the installed copy of setup_runtime.py for packaged installations. The bootstrap does not supply host graphics drivers, Vulkan libraries, namespaces or other Linux runtime prerequisites. These still need distro support. The updater's exact file manifest now includes setup_runtime.py; no earlier preview package has been released publicly. The actual upstream zipapp is tested in the independent Managed UMU bootstrap workflow. Runtime probe inputs were left unchanged while the prepared launcher validation was running.
