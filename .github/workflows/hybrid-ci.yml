@@ -54,10 +54,14 @@ jobs:
           desktop-file-validate "$XDG_DATA_HOME/applications/firestorm-hybrid.desktop"
           app="$XDG_DATA_HOME/firestorm-hybrid-app"
           python3 "$app/launcher.py" status
+          python3 "$app/update.py" --help
+          test -f "$app/update.py"
           xvfb-run -a python3 "$app/launcher.py" gui-smoke
           cp "$app/launcher.py" "$RUNNER_TEMP/expected.py"
           printf '\n# integration-test marker\n' >> "$app/launcher.py"
           sh install.sh
+          cmp "$app/launcher.py" "$RUNNER_TEMP/expected.py"
+          if sh install.sh --update invalid-digest; then exit 1; fi
           cmp "$app/launcher.py" "$RUNNER_TEMP/expected.py"
           sh install.sh --rollback
           grep -F '# integration-test marker' "$app/launcher.py"
