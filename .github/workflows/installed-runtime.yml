@@ -17,7 +17,18 @@ jobs:
         run: |
           sudo dpkg --add-architecture i386
           sudo apt-get update
-          sudo apt-get install -y python3-tk xvfb xauth xdotool mesa-vulkan-drivers mesa-vulkan-drivers:i386 vulkan-tools bubblewrap imagemagick
+          sudo apt-get install -y python3-tk xvfb xauth xdotool mesa-vulkan-drivers mesa-vulkan-drivers:i386 vulkan-tools bubblewrap imagemagick apparmor
+      - name: Verify host sandbox prerequisites
+        run: |
+          if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = 1 ]; then
+            profile=/etc/apparmor.d/bwrap-userns-restrict
+            if [ ! -f "$profile" ]; then
+              profile=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+            fi
+            test -f "$profile"
+            sudo apparmor_parser -r "$profile"
+          fi
+          bwrap --ro-bind / / --unshare-user /bin/true
       - name: Build and install wrapper package
         run: |
           export XDG_DATA_HOME="$RUNNER_TEMP/installed-firestorm"
