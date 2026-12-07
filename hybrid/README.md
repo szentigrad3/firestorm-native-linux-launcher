@@ -137,3 +137,15 @@ python3 hybrid/launcher.py launch
 When automatic GE-Proton selection is configured and the tested version is found locally, the installer selects and saves its absolute path. Otherwise the selected UMU runner is used and the user is warned that the tested version is not installed. Explicit user runner choices remain unchanged. --interactive and --passive are alternate installer modes; --skip-webview is a diagnostic negative control, not recommended for normal installation.
 
 The prepared startup experiment is now the required runtime CI check; unprepared and passive controls are informational, with their results retained. The probe additionally captures a settled unauthenticated launcher screenshot. Window detection is not proof of rendered content, authentication, self-updates or game execution; those remain release gates.
+
+## Alpha 11: managed pinned Proton acquisition
+
+The normal prepared installation now downloads GE-Proton11-17 for x86-64 if no matching installed runner is found and automatic GE-Proton selection is enabled. This uses the upstream GitHub release asset (598770705 bytes) and its pinned SHA-256 digest, with a private temporary staging directory, bounded extraction, Python's security-patched tarfile data filter, and atomic promotion. It checks for at least 8 GiB of free storage before downloading. Other explicit runner selections are not changed. Already-installed matching runners are reused by name and executable presence, not cryptographically reverified.
+
+```sh
+python3 hybrid/launcher.py acquire-proton
+python3 hybrid/launcher.py install
+python3 hybrid/launcher.py launch
+```
+
+The managed runner lives in the wrapper's data directory under runners/GE-Proton11-17-x86_64. Use `install --no-proton-download` to skip acquisition. UMU must still be installed separately; the wrapper does not request administrator privileges. Older unpatched Python versions without tarfile.data_filter must be upgraded for automatic acquisition. The runtime CI now exercises the production downloader against the genuine upstream archive, replacing the earlier shell extraction. Full archive compatibility and launcher rendering remain pending until that job completes.
