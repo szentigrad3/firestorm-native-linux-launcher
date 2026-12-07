@@ -16,4 +16,23 @@ The new prefix lives under XDG_DATA_HOME/firestorm-hybrid (default ~/.local/shar
 
 Tests: python3 -m unittest discover -s hybrid -v
 
-Not yet validated: live installer URL, official installation, login, launcher self-update, expansion updates, game launch, and Wayland/X11 integration. No public release until these pass. The initial GUI uses Tkinter to minimize dependencies and enable headless core tests; it is not the final polished interface.
+The official download page links to the Tauri installer at https://app-cdn.firestorm-servers.com/launcher-tauri/Firestorm%20Launcher%20Setup.exe . The link is confirmed from the site, but its binary has not been downloaded or executed during development.
+
+Not yet validated: live installer download, official installation, login, launcher self-update, expansion updates, game launch, and Wayland/X11 integration. No public release until these pass. The initial GUI uses Tkinter to minimize dependencies and enable headless core tests; it is not the final polished interface.
+
+## Alpha 2 compatibility
+
+UMU manages automatic GE-Proton downloads when the Proton field is GE-Proton. An empty value selects UMU's default. The runner selector also lists discovered local Proton installations. For stable testing, prefer a specific installed Proton version.
+
+If the official launcher shows a blank window, try the software WebView profile (disables browser GPU acceleration only). Debug enables UMU and Proton logging. Neither option disables web security or certificate checks.
+
+Optional WebView2 repair runs through the same managed UMU prefix, only on explicit request:
+```sh
+python3 hybrid/launcher.py --webview software launch
+python3 hybrid/launcher.py --webview debug launch
+python3 hybrid/launcher.py repair webview2
+python3 hybrid/launcher.py runners
+```
+WebView2 installation or rendering can still fail under Wine/Proton. This is a recovery mechanism, not a verified fix. The official updater is responsible for updating the installed Windows executable; known launcher filenames are rediscovered in standard application directories if the saved executable disappears. Ambiguous discoveries require manual selection.
+
+References: https://firestorm-servers.com/en/welcome/play and https://man.archlinux.org/man/umu.1.en .
