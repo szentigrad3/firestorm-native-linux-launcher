@@ -308,5 +308,33 @@ class Tests(unittest.TestCase):
         with patch.object(self.manager, "recommended_runner", return_value="/tools/GE-Proton11-17"):
             self.assertEqual(self.manager.acquire_recommended(lambda _: None), "/tools/GE-Proton11-17")
         self.assertEqual(self.manager.settings["proton"], "/tools/GE-Proton11-17")
+    def test_existing_launcher_install_is_idempotent(self):
+        exe = self.manager.prefix / "drive_c/Program Files/Firestorm Launcher/FirestormLauncher.exe"
+        exe.parent.mkdir(parents=True)
+        fake_pe(exe)
+        with patch.object(self.manager, "runner", return_value="/usr/bin/umu-run"), \
+             patch.object(self.manager, "_prepare_webview_locked") as prepare, \
+             patch.object(self.manager, "download") as download:
+            self.manager.install(emit=lambda _: None)
+            prepare.assert_called_once()
+            download.assert_not_called()
+
+    def test_invalid_known_launcher_is_not_accepted(self):
+        exe = self.manager.prefix / "drive_c/Program Files/Firestorm Launcher/FirestormLauncher.exe"
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"broken")
+        self.manager.settings["launcher"] = str(exe)
+        self.assertIsNone(self.manager.launcher())
+
+    def test_namespace_failure_reports_actionable_error(self):
+        from subprocess import CompletedProcess
+        def fail(command, **kwargs):
+            kwargs["stdout"].write("pressure-vessel-wrap: bwrap: setting up uid map: Permission denied\n")
+            return CompletedProcess(command, 1)
+        with patch.object(self.manager, "runner", return_value="/usr/bin/umu-run"), \
+             patch("launcher.subprocess.run", side_effect=fail):
+            with self.assertRaisesRegex(RuntimeError, "Linux container namespace setup failed"):
+                self.manager.run_command(["test.exe"], self.manager.root, lambda _: None)
+
 if __name__ == "__main__":
     unittest.main()
