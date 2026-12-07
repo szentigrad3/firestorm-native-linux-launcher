@@ -11,7 +11,7 @@ data="${XDG_DATA_HOME:-$HOME/.local/share}"
 app="$data/firestorm-hybrid-app"
 mkdir -p "$app"
 case "${1:-}" in
-    "") source="$here/launcher.py" ;;
+    ""|--update) source="$here/launcher.py" ;;
     --rollback) source="$app/launcher.previous.py"
         [ -f "$source" ] || { echo "No previous wrapper available." >&2; exit 1; } ;;
     *) echo "Usage: sh install.sh [--rollback]" >&2; exit 2 ;;
@@ -22,16 +22,32 @@ flock -n 8 || { echo "Another installation is active." >&2; exit 1; }
 mkdir -p "$data/firestorm-hybrid"
 exec 9>"$data/firestorm-hybrid/session.lock"
 flock -n 9 || { echo "Close the official launcher first." >&2; exit 1; }
+if [ "$#" -gt 0 ] && [ "$1" = "--update" ]; then
+    [ "$#" -eq 2 ] && [ -f "$app/launcher.py" ] || exit 2
+    "$python" -c 'import hashlib,sys; sys.exit(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()!=sys.argv[2])' "$app/launcher.py" "$2" || {
+        echo "Installed wrapper changed during download; retry update." >&2; exit 1;
+    }
+fi
 tmp=$(mktemp "$app/.launcher.XXXXXX")
 backup=$(mktemp "$app/.previous.XXXXXX")
-trap 'rm -f "$tmp" "$backup"' EXIT HUP INT TERM
+updater=$(mktemp "$app/.updater.XXXXXX")
+trap 'rm -f "$tmp" "$backup" "$updater"' EXIT HUP INT TERM
 install -m 0755 "$source" "$tmp"
 "$python" -c 'import ast,sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$tmp"
+if [ "${1:-}" = "--rollback" ]; then
+    : # Keep the installed updater while rolling back only the wrapper.
+elif [ -f "$here/update.py" ]; then
+    install -m 0755 "$here/update.py" "$updater"
+    "$python" -c 'import ast,sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$updater"
+fi
 if [ -f "$app/launcher.py" ]; then
     install -m 0755 "$app/launcher.py" "$backup"
     mv -f "$backup" "$app/launcher.previous.py"
 fi
 mv -f "$tmp" "$app/launcher.py"
+if [ -s "$updater" ]; then
+    mv -f "$updater" "$app/update.py"
+fi
 "$python" "$app/launcher.py" shortcut
 echo "Installed: $app/launcher.py"
 echo "Open Firestorm Linux (Hybrid) from your application menu."
