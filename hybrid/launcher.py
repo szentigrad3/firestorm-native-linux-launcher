@@ -803,13 +803,16 @@ def gui(manager, smoke=False):
             finally:
                 events.put(("done", ""))
         threading.Thread(target=work, daemon=False).start()
-    def install_official(local=None):
+    def install_official(local=None, open_after=False):
         if local is None and manager.launcher():
             if messagebox.askyesno("Official launcher already installed", "Open the existing official launcher instead? It manages its own updates. For explicit reinstall choose Local installer."):
                 start(manager.launch)
             return
         if messagebox.askyesno("Install official Firestorm", "Prepare the tested GE-Proton runner (if automatic selection is enabled), Microsoft WebView2, and the official Firestorm launcher? Downloads are from GitHub, Microsoft and Firestorm."):
-            start(lambda emit: manager.install(local, emit, silent=True))
+            if open_after:
+                start(manager.open_official)
+            else:
+                start(lambda emit: manager.install(local, emit, silent=True))
     def local():
         path = filedialog.askopenfilename(filetypes=[("Windows installer", "*.exe")])
         if path:
@@ -834,6 +837,7 @@ def gui(manager, smoke=False):
                     for button in buttons:
                         button.configure(state="normal")
                     proton.set(manager.settings["proton"])
+                    webview.set(manager.settings["webview"])
                     refresh()
         except queue.Empty:
             pass
@@ -845,7 +849,7 @@ def gui(manager, smoke=False):
             root.destroy()
     for label, action in (
         ("Install official launcher", install_official),
-        ("Open official launcher", lambda: start(manager.open_official) if manager.launcher() else install_official()),
+        ("Open official launcher", lambda: start(manager.open_official) if manager.launcher() else install_official(open_after=True)),
         ("Safe launch", lambda: start(manager.launch_safe)),
         ("Local installer", local), ("Select EXE", select)):
         button = ttk.Button(actions, text=label, command=action, style="Primary.TButton" if label == "Open official launcher" else "TButton")
