@@ -113,3 +113,14 @@ python3 hybrid/launcher.py prepare-webview
 It downloads Microsoft's x64 Evergreen standalone runtime via its HTTPS download link and invokes /silent /install inside the same managed prefix. Existing detected WebView2 installations are not replaced. This is an experimental dependency preparation path, not a verified fix. See https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution .
 
 CI now runs a second pinned Proton experiment using a fresh prefix and the offline runtime, and retains installer/launch logs alongside the structured results. These logs are from credential-free CI tests only. Never publish your own raw launcher logs without reviewing them. The official Firestorm installer remains unmodified, and no browser security options are disabled.
+
+## Alpha 9: observe the installer
+
+NSIS documents exit code 2 as a script abort (https://nsis.sourceforge.io/Docs/AppendixD.html). The Wine baseline log contains COM/RPC initialization errors, but it does not prove why Firestorm aborted. Tauri's upstream NSIS template supports /P passive installation (https://github.com/tauri-apps/tauri/blob/dev/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi). The official installer may use a customized template, so passive support is still under test.
+
+```sh
+python3 hybrid/launcher.py install --passive
+xvfb-run -a python3 hybrid/runtime_probe.py --runtime umu --install-mode passive --output runtime-result
+```
+
+The probe captures installer window titles, optional screenshots, and a read-only 7-Zip archive listing if the respective tools are available. It never extracts or modifies the Windows installer. Use only a disposable display with no personal applications or account data. CI compares silent, offline WebView2 and passive installation separately. The recommended runner now recognizes GE-Proton11-17-x86_64 as well as GE-Proton11-17. Discovery also searches Firestorm-named per-user application folders.
