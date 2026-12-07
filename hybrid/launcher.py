@@ -23,7 +23,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = "2.0.0-alpha.16"
+VERSION = "2.0.0-rc.1"
 RECOMMENDED_GE = "GE-Proton11-17"
 GE_ARCHIVE_ROOT = RECOMMENDED_GE + "-x86_64"
 GE_ARCHIVE_URL = "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-17/GE-Proton11-17-x86_64.tar.gz"
@@ -818,7 +818,7 @@ def gui(manager, smoke=False, quick=False):
     frame = ttk.Frame(root, padding=20)
     frame.pack(fill="both", expand=True)
     ttk.Label(frame, text="Firestorm Linux", style="Heading.TLabel").pack(anchor="w")
-    ttk.Label(frame, text="Official Windows launcher • Managed Proton • Experimental").pack(anchor="w", pady=(0, 14))
+    ttk.Label(frame, text="Official Windows launcher • Managed Proton • Release candidate").pack(anchor="w", pady=(0, 14))
     status = tk.StringVar()
     ttk.Label(frame, textvariable=status, wraplength=620).pack(anchor="w")
     settings = ttk.Frame(frame)
