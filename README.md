@@ -10,7 +10,7 @@ Development builds are available from [GitHub Actions](https://github.com/szenti
 
 Three packaging formats share the same installer and managed data:
 
-- Single-file Python archive: run `python3 firestorm-linux-2.0.0-rc.1.pyz`.
+- Single-file Python archive: run `python3 firestorm-linux-2.0.0-rc.2.pyz`.
 - Standard tar.gz: extract it and run `sh install.sh`.
 - x86-64 AppImage: make executable and run it, or set `APPIMAGE_EXTRACT_AND_RUN=1` to avoid FUSE.
 
@@ -27,9 +27,9 @@ CachyOS/Arch users can install prerequisites with `sudo pacman -Syu --needed pyt
 
 ## First run
 
-Open **Firestorm Linux (Hybrid)** and choose **Open official launcher**. On a new installation, confirm setup. The wrapper prepares GE-Proton11-17 and Microsoft WebView2, then installs the official launcher. Sign in and select your expansion within Firestorm itself.
+Open **Firestorm (Play)**. On a new installation, the settings window offers setup for confirmation. The wrapper prepares GE-Proton11-17 and Microsoft WebView2, then installs the official launcher. Sign in and select your expansion within Firestorm itself.
 
-On subsequent runs, open **Firestorm (Play)** directly. The minimized native controller retains recovery controls. Add the stable executable `~/.local/share/firestorm-hybrid-app/firestorm-play` to Steam manually as a non-Steam game, without forcing Steam compatibility.
+On subsequent runs, **Firestorm (Play)** opens the official launcher without creating a Linux settings window. Open **Firestorm Linux Settings** only for compatibility changes or recovery. The optional controlled-launch command retains the visible/minimized session controller when required. Add the stable executable `~/.local/share/firestorm-hybrid-app/firestorm-play` to Steam manually as a non-Steam game, without forcing Steam compatibility.
 
 ## Existing installations and migration
 
@@ -40,7 +40,7 @@ For Alpha 16 users, close Firestorm before upgrading. Installing the newer wrapp
 ## Troubleshooting
 
 - Blank window: close the active session, use **Safe launch**, or check the installation status if the launcher has not yet been installed. X11 and OpenGL recovery are optional; OpenGL recovery affects the full session and is not recommended for gameplay.
-- Frozen window: restore the native controller and use **Stop active session** with confirmation. It targets only its own managed runtime group. Detached processes may require manual intervention.
+- Frozen window: if launched from Settings or controlled-launch, restore the controller and use **Stop active session** with confirmation. A normal windowless Play session has no GUI stop button; close the official window normally or use the desktop window manager for a freeze. A separately opened settings window does not control an existing session.
 - Diagnostics: use **Export diagnostics** for a limited report. Review local raw logs for personal data before sharing.
 - Updates: **Firestorm Linux Updates** handles the wrapper, while the genuine Firestorm program handles its own launcher and game updates.
 
