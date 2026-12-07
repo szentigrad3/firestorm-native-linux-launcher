@@ -199,5 +199,19 @@ class Tests(unittest.TestCase):
         self.assertEqual(find_update(releases, "2.0.0-alpha.6", preview=True)["version"], "v2.0.0-alpha.10")
         releases.append(release("v2.0.0"))
         self.assertEqual(find_update(releases, "2.0.0-alpha.6")["version"], "v2.0.0")
+    def test_webview_inventory(self):
+        root = self.manager.prefix / "drive_c/Program Files (x86)/Microsoft/EdgeWebView/Application"
+        for version in ("158.0.1.2", "99.0.1.2", "not-version"):
+            folder = root / version
+            folder.mkdir(parents=True)
+            fake_pe(folder / "msedgewebview2.exe")
+        self.assertEqual(self.manager.webview_inventory(), ["99.0.1.2", "158.0.1.2"])
+    def test_recommended_runner(self):
+        with patch.object(self.manager, "installed_runners", return_value=["/tools/GE-Proton11-1", "/tools/GE-Proton11-17"]):
+            self.assertEqual(self.manager.recommended_runner(), "/tools/GE-Proton11-17")
+    def test_window_classifier(self):
+        from runtime_probe import launcher_window
+        self.assertFalse(launcher_window(["Firestorm Setup", "Firestorm Error"]))
+        self.assertTrue(launcher_window(["Firestorm Launcher"]))
 if __name__ == "__main__":
     unittest.main()
