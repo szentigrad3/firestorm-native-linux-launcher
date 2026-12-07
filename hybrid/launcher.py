@@ -15,13 +15,18 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tarfile
 import threading
 import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = "2.0.0-alpha.10"
+VERSION = "2.0.0-alpha.11"
 RECOMMENDED_GE = "GE-Proton11-17"
+GE_ARCHIVE_ROOT = RECOMMENDED_GE + "-x86_64"
+GE_ARCHIVE_URL = "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-17/GE-Proton11-17-x86_64.tar.gz"
+GE_ARCHIVE_SHA256 = "2ea856b78585da26858095001c2f41daae4b418c024d26aa752e7b260fe94c78"
+GE_ARCHIVE_BYTES = 598770705
 DOWNLOAD_PAGE = "https://firestorm-servers.com/en/welcome/play"
 INSTALLER_URL = "https://app-cdn.firestorm-servers.com/launcher-tauri/Firestorm%20Launcher%20Setup.exe"
 WEBVIEW_INSTALLER_URL = "https://go.microsoft.com/fwlink/?linkid=2124701"
@@ -129,6 +134,28 @@ def find_update(releases, current=VERSION, preview=False):
         return None
     _, tag, asset = max(candidates)
     return {"version": tag, "asset": asset, "page": RELEASE_PAGE + "/tag/" + tag}
+
+def extract_proton(archive, destination):
+    # Python's backported data filter rejects escaping links, special devices,
+    # absolute paths and dangerous permission bits. Never fall back to extractall.
+    if not hasattr(tarfile, "data_filter"):
+        raise RuntimeError("Update Python to a security-patched version with tarfile.data_filter.")
+    with tarfile.open(archive, "r:gz") as tar:
+        count = size = 0
+        for entry in tar:
+            count += 1
+            size += entry.size
+            parts = Path(entry.name).parts
+            if count > 250000 or size > 8 * 1024**3:
+                raise ValueError("Proton archive exceeds extraction limits.")
+            if not parts or parts[0] != GE_ARCHIVE_ROOT or ".." in parts:
+                raise ValueError("Unexpected Proton archive path.")
+        tar.extractall(destination, filter="data")
+    runner = destination / GE_ARCHIVE_ROOT
+    proton = runner / "proton"
+    if not proton.is_file() or not os.access(proton, os.X_OK) or not proton.resolve().is_relative_to(runner.resolve()):
+        raise ValueError("Extracted archive has no usable Proton entry point.")
+    return runner
 
 class HTTPSOnly(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -272,7 +299,7 @@ class Manager:
 
     def installed_runners(self):
         xdg = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-        roots = [xdg / "Steam/compatibilitytools.d", xdg / "umu/compatibilitytools",Path.home() / ".local/share/Steam/compatibilitytools.d",
+        roots = [self.root / "runners", xdg / "Steam/compatibilitytools.d", xdg / "umu/compatibilitytools",Path.home() / ".local/share/Steam/compatibilitytools.d",
                  Path.home() / ".steam/root/compatibilitytools.d",
                  Path.home() / ".local/share/umu/compatibilitytools",
                  Path.home() / ".local/share/lutris/runners/proton",
@@ -313,6 +340,55 @@ class Manager:
             if Path(path).name in {RECOMMENDED_GE, RECOMMENDED_GE + "-x86_64"}:
                 return path
         return None
+
+    def acquire_recommended(self, emit=print):
+        with self.locked():
+            path = self._acquire_recommended_locked(emit)
+            self.settings["proton"] = path
+            self.save()
+            return path
+
+    def _acquire_recommended_locked(self, emit=print):
+        existing = self.recommended_runner()
+        if existing:
+            return existing
+        if platform.machine() not in ("x86_64", "AMD64"):
+            raise RuntimeError("Automatic pinned Proton acquisition supports x86-64 only.")
+        runners = self.root / "runners"
+        runners.mkdir(mode=0o700, exist_ok=True)
+        target = runners / GE_ARCHIVE_ROOT
+        if target.exists() or target.is_symlink():
+            raise RuntimeError("Incomplete managed Proton directory exists; inspect it before retrying.")
+        if shutil.disk_usage(runners).free < 8 * 1024**3:
+            raise RuntimeError("At least 8 GiB free is required to prepare the compatibility runtime.")
+        emit("Downloading pinned " + RECOMMENDED_GE + " (~600 MB) from upstream...")
+        with tempfile.TemporaryDirectory(prefix=".proton-", dir=runners) as tmp:
+            stage = Path(tmp)
+            archive = stage / "runner.tar.gz"
+            req = urllib.request.Request(GE_ARCHIVE_URL, headers={"User-Agent": "FirestormHybrid/" + VERSION})
+            digest = hashlib.sha256()
+            total = 0
+            checkpoint = 0
+            with urllib.request.build_opener(HTTPSOnly()).open(req, timeout=60) as response, archive.open("xb") as out:
+                while True:
+                    chunk = response.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > GE_ARCHIVE_BYTES:
+                        raise ValueError("Unexpected Proton archive length.")
+                    digest.update(chunk)
+                    out.write(chunk)
+                    if total - checkpoint >= 64 * 1024**2:
+                        emit(f"Proton download: {total // 1024**2} / {GE_ARCHIVE_BYTES // 1024**2} MiB")
+                        checkpoint = total
+            if total != GE_ARCHIVE_BYTES or digest.hexdigest() != GE_ARCHIVE_SHA256:
+                raise ValueError("Proton archive failed pinned size/SHA-256 verification.")
+            emit("Checksum verified; extracting Proton...")
+            extracted = extract_proton(archive, stage)
+            extracted.rename(target)
+        emit("Pinned Proton installed.")
+        return str(target)
 
     def launcher(self):
         drive = self.prefix / "drive_c"
@@ -462,7 +538,7 @@ class Manager:
             raise RuntimeError(f"UMU exited with {result.returncode}. Review {log}")
         emit("UMU session finished. Log: " + str(log))
 
-    def install(self, local=None, emit=print, passive=False, prepare=True, silent=False):
+    def install(self, local=None, emit=print, passive=False, prepare=True, silent=False, acquire=True):
         with self.locked():
             self.runner()
             if passive and silent:
@@ -470,6 +546,8 @@ class Manager:
             if prepare:
                 if self.settings["proton"] == "GE-Proton":
                     candidate = self.recommended_runner()
+                    if not candidate and acquire:
+                        candidate = self._acquire_recommended_locked(emit)
                     if candidate:
                         self.settings["proton"] = candidate
                         self.save()
@@ -678,7 +756,7 @@ def gui(manager, smoke=False):
                 events.put(("done", ""))
         threading.Thread(target=work, daemon=False).start()
     def install_official(local=None):
-        if messagebox.askyesno("Install official Firestorm", "Prepare Microsoft WebView2 if missing, then install the official Firestorm launcher in the managed prefix? Downloads are from Microsoft and Firestorm."):
+        if messagebox.askyesno("Install official Firestorm", "Prepare the tested GE-Proton runner (if automatic selection is enabled), Microsoft WebView2, and the official Firestorm launcher? Downloads are from GitHub, Microsoft and Firestorm."):
             start(lambda emit: manager.install(local, emit, silent=True))
     def local():
         path = filedialog.askopenfilename(filetypes=[("Windows installer", "*.exe")])
@@ -703,6 +781,7 @@ def gui(manager, smoke=False):
                     busy = False
                     for button in buttons:
                         button.configure(state="normal")
+                    proton.set(manager.settings["proton"])
                     refresh()
         except queue.Empty:
             pass
@@ -797,6 +876,7 @@ def main():
     commands.add_parser("gui-smoke", help=argparse.SUPPRESS)
     commands.add_parser("safe-launch")
     commands.add_parser("prepare-webview")
+    commands.add_parser("acquire-proton")
     commands.add_parser("export-diagnostics")
     commands.add_parser("status")
     commands.add_parser("doctor")
@@ -807,6 +887,7 @@ def main():
     modes = install.add_mutually_exclusive_group()
     modes.add_argument("--passive", action="store_true", help="Tauri NSIS passive install with progress window.")
     modes.add_argument("--interactive", action="store_true", help="Show the official installer wizard.")
+    install.add_argument("--no-proton-download", action="store_true", help="Use the selected runner without acquiring the pinned version.")
     install.add_argument("--skip-webview", action="store_true", help="Diagnostic only: do not prepare WebView2.")
     commands.add_parser("launch")
     commands.add_parser("runners")
@@ -842,6 +923,8 @@ def main():
             print(json.dumps(manager.check_updates(args.preview), indent=2))
         elif args.command == "gui-smoke":
             gui(manager, smoke=True)
+        elif args.command == "acquire-proton":
+            print(manager.acquire_recommended())
         elif args.command == "prepare-webview":
             manager.prepare_webview()
         elif args.command == "safe-launch":
@@ -864,7 +947,7 @@ def main():
             print(json.dumps(manager.status(), indent=2))
         elif args.command == "install":
             manager.install(args.file, passive=args.passive, prepare=not args.skip_webview,
-                            silent=not (args.passive or args.interactive))
+                            silent=not (args.passive or args.interactive), acquire=not args.no_proton_download)
         elif args.command == "launch":
             manager.launch()
         elif args.command == "select":
