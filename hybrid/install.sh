@@ -11,7 +11,7 @@ data="${XDG_DATA_HOME:-$HOME/.local/share}"
 app="$data/firestorm-hybrid-app"
 mkdir -p "$app"
 case "${1:-}" in
-    ""|--update) source="$here/launcher.py" ;;
+    ""|--fresh|--update) source="$here/launcher.py" ;;
     --rollback) source="$app/launcher.previous.py"
         [ -f "$source" ] || { echo "No previous wrapper available." >&2; exit 1; } ;;
     *) echo "Usage: sh install.sh [--rollback]" >&2; exit 2 ;;
@@ -22,6 +22,11 @@ flock -n 8 || { echo "Another installation is active." >&2; exit 1; }
 mkdir -p "$data/firestorm-hybrid"
 exec 9>"$data/firestorm-hybrid/session.lock"
 flock -n 9 || { echo "Close the official launcher first." >&2; exit 1; }
+if [ "${1:-}" = "--fresh" ]; then
+    [ "$#" -eq 1 ] && [ ! -e "$app/launcher.py" ] || {
+        echo "Another wrapper installation exists; retry with the current version." >&2; exit 1;
+    }
+fi
 if [ "$#" -gt 0 ] && [ "$1" = "--update" ]; then
     [ "$#" -eq 2 ] && [ -f "$app/launcher.py" ] || exit 2
     "$python" -c 'import hashlib,sys; sys.exit(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()!=sys.argv[2])' "$app/launcher.py" "$2" || {
