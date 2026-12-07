@@ -124,3 +124,16 @@ xvfb-run -a python3 hybrid/runtime_probe.py --runtime umu --install-mode passive
 ```
 
 The probe captures installer window titles, optional screenshots, and a read-only 7-Zip archive listing if the respective tools are available. It never extracts or modifies the Windows installer. Use only a disposable display with no personal applications or account data. CI compares silent, offline WebView2 and passive installation separately. The recommended runner now recognizes GE-Proton11-17-x86_64 as well as GE-Proton11-17. Discovery also searches Firestorm-named per-user application folders.
+
+## Alpha 10: verified official startup recipe
+
+Run 47820182229, job 146632379586, confirmed the prepared fresh-prefix recipe with UMU 1.4.4 and GE-Proton11-17: Microsoft WebView2 158.0.4370.61 installation exit 0, official Firestorm installer exit 0, detected installed launcher and visible application window. The same job's unprepared control failed with exit 2. See https://github.com/szentigrad3/firestorm-native-linux-launcher/actions/runs/47820182229/job/146632379586 .
+
+The normal GUI Install official launcher action now asks permission and performs the prepared installation automatically. The CLI install command uses the same silent installation recipe by default:
+```sh
+python3 hybrid/launcher.py --proton /absolute/path/to/GE-Proton11-17-x86_64 install
+python3 hybrid/launcher.py launch
+```
+When automatic GE-Proton selection is configured and the tested version is found locally, the installer selects and saves its absolute path. Otherwise the selected UMU runner is used and the user is warned that the tested version is not installed. Explicit user runner choices remain unchanged. --interactive and --passive are alternate installer modes; --skip-webview is a diagnostic negative control, not recommended for normal installation.
+
+The prepared startup experiment is now the required runtime CI check; unprepared and passive controls are informational, with their results retained. The probe additionally captures a settled unauthenticated launcher screenshot. Window detection is not proof of rendered content, authentication, self-updates or game execution; those remain release gates.
