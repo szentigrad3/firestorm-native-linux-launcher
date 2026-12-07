@@ -162,3 +162,9 @@ python3 ~/.local/share/firestorm-hybrid-app/update.py --preview --apply
 Use the actual XDG_DATA_HOME path if customized. Stable releases are selected by default; --preview opts into prereleases. --apply downloads only assets from this project's GitHub release path, validates the accompanying SHA-256, checks exact regular-file archive membership and the embedded wrapper version, then invokes the package installer. The existing installer locks prevent replacement during a managed session or concurrent installation, and a stale source hash prevents replacing a wrapper that changed during download. The checksum detects corruption; it is not an independently signed release. No automatic background update or new release is configured. Rollback restores the previous launcher.py only, not the updater, compatibility runtime or game.
 
 This package-only follow-up deliberately retains Alpha 11's launcher version and does not change runtime-probe inputs while the live test is pending.
+
+### Graphical update manager
+
+The user-local installer adds a separate **Firestorm Linux Updates** application-menu entry. It opens the graphical wrapper updater with a stable-only default, an explicit preview checkbox, a manual check and an installation confirmation. Alternatively run `python3 ~/.local/share/firestorm-hybrid-app/update.py --gui`. No unattended update or official Firestorm account access is involved.
+
+CI exercises the actual installed updater against a locally built release fixture (network bytes are mocked), including corrupted package rejection, refusal while a managed session is active, replacement, rollback and preservation of a prefix sentinel and settings. It also validates the updater desktop entry and opens its real Tk widgets under Xvfb. No public release is required for these tests.
