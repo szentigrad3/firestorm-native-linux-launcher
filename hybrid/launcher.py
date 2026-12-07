@@ -20,7 +20,8 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = "2.0.0-alpha.6"
+VERSION = "2.0.0-alpha.7"
+RECOMMENDED_GE = "GE-Proton11-17"
 DOWNLOAD_PAGE = "https://firestorm-servers.com/en/welcome/play"
 INSTALLER_URL = "https://app-cdn.firestorm-servers.com/launcher-tauri/Firestorm%20Launcher%20Setup.exe"
 LAUNCHER_NAMES = {"firestormlauncher.exe", "firestorm launcher.exe", "firestorm-launcher.exe"}
@@ -269,7 +270,8 @@ class Manager:
         return target
 
     def installed_runners(self):
-        roots = [Path.home() / ".local/share/Steam/compatibilitytools.d",
+        xdg = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+        roots = [xdg / "Steam/compatibilitytools.d", xdg / "umu/compatibilitytools",Path.home() / ".local/share/Steam/compatibilitytools.d",
                  Path.home() / ".steam/root/compatibilitytools.d",
                  Path.home() / ".local/share/umu/compatibilitytools",
                  Path.home() / ".local/share/lutris/runners/proton",
@@ -281,6 +283,35 @@ class Manager:
                     if (candidate / "proton").is_file():
                         found.add(str(candidate.resolve()))
         return sorted(found)
+
+    def webview_inventory(self):
+        drive = self.prefix / "drive_c"
+        roots = [drive / "Program Files (x86)/Microsoft/EdgeWebView/Application",
+                 drive / "Program Files/Microsoft/EdgeWebView/Application"]
+        users = drive / "users"
+        if users.is_dir():
+            roots.extend(user / "AppData/Local/Microsoft/EdgeWebView/Application" for user in users.iterdir())
+        versions = set()
+        for root in roots:
+            if not root.is_dir() or not root.resolve().is_relative_to(drive.resolve()):
+                continue
+            for folder in root.iterdir():
+                if not re.fullmatch(r"\d+(?:\.\d+){3}", folder.name):
+                    continue
+                exe = folder / "msedgewebview2.exe"
+                if exe.resolve().is_relative_to(drive.resolve()):
+                    try:
+                        check_pe(exe)
+                        versions.add(folder.name)
+                    except (OSError, ValueError):
+                        pass
+        return sorted(versions, key=lambda v: tuple(map(int, v.split("."))))
+
+    def recommended_runner(self):
+        for path in self.installed_runners():
+            if Path(path).name == RECOMMENDED_GE:
+                return path
+        return None
 
     def launcher(self):
         drive = self.prefix / "drive_c"
@@ -450,6 +481,8 @@ class Manager:
                   "session": system["session"], "gpus": system["gpus"],
                   "checks": info["checks"], "launcher_detected": bool(system["launcher"]),
                   "webview": system["webview"], "free_gib": system["free_gib"],
+                  "webview_versions": system["webview_versions"], "recommended_proton": RECOMMENDED_GE,
+                  "recommended_installed": system["recommended_installed"],
                   "profiles": {k: self.settings[k] for k in ("gamemode", "mangohud", "gamescope")},
                   "proton": "custom path" if "/" in self.settings["proton"] else
                             ("GE-Proton" if self.settings["proton"] == "GE-Proton" else "other/default"),
@@ -490,6 +523,8 @@ class Manager:
                 "launcher": str(self.launcher() or ""), "logs": str(self.logdir),
                 "session": os.environ.get("XDG_SESSION_TYPE", "unknown"),
                 "webview": self.settings["webview"], "installed_proton": self.installed_runners(),
+                "webview_versions": self.webview_inventory(), "recommended_proton": RECOMMENDED_GE,
+                "recommended_installed": bool(self.recommended_runner()),
                 "winetricks": shutil.which("winetricks"),
                 "gamemode": shutil.which("gamemoderun"), "gamemode_profile": self.settings["gamemode"],
                 "architecture": platform.machine(), "kernel": platform.release(),
@@ -520,6 +555,15 @@ def gui(manager, smoke=False):
     ttk.Label(settings, text="Proton version or path").pack(side="left")
     proton = tk.StringVar(value=manager.settings["proton"])
     ttk.Combobox(settings, textvariable=proton, values=["GE-Proton", "", *manager.installed_runners()]).pack(side="left", fill="x", expand=True, padx=8)
+    def choose_recommended():
+        path = manager.recommended_runner()
+        if path:
+            proton.set(path)
+        else:
+            messagebox.showinfo("Compatibility runner", "Install " + RECOMMENDED_GE + " with your Proton manager, then select its directory. GE-Proton automatic selection remains available.")
+    ttk.Button(settings, text="Use recommended", command=choose_recommended).pack(side="left")
+    recommended = ttk.Label(frame, text="Compatibility candidate: " + RECOMMENDED_GE + " (upstream WebView2 fix)")
+    recommended.pack(anchor="w")
     profiles = ttk.Frame(frame)
     profiles.pack(fill="x")
     ttk.Label(profiles, text="WebView compatibility").pack(side="left")
@@ -549,7 +593,7 @@ def gui(manager, smoke=False):
     buttons = []
     def refresh():
         info = manager.status()
-        status.set("UMU: " + (info["umu"] or "not installed") + "\nLauncher: " +
+        status.set("UMU: " + (info["umu"] or "not installed") + "\nWebView2: " + (", ".join(info["webview_versions"]) or "not detected") + "\nLauncher: " +
                    (info["launcher"] or "not installed") + "\nFree disk: " +
                    str(info["free_gib"]) + " GiB")
     def append(message):
