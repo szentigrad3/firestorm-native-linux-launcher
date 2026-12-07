@@ -28,3 +28,38 @@ jobs:
           name: official-launcher-wine-baseline
           path: runtime-result/result.json
           if-no-files-found: warn
+
+  proton-11-17:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pinned UMU and GE-Proton
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth xdotool mesa-vulkan-drivers mesa-vulkan-drivers:i386 vulkan-tools bubblewrap
+          curl -fL --retry 3 -o /tmp/python3-umu.deb https://github.com/Open-Wine-Components/umu-launcher/releases/download/1.4.4/python3-umu-launcher_1.4.4-1_amd64_ubuntu-noble.deb
+          curl -fL --retry 3 -o /tmp/umu.deb https://github.com/Open-Wine-Components/umu-launcher/releases/download/1.4.4/umu-launcher_1.4.4-1_all_ubuntu-noble.deb
+          echo '86b7a234f77fbcd13699654656192a12ed3852ec2bcc721506ae4f91436b3793  /tmp/python3-umu.deb' | sha256sum -c
+          echo '8d11aa5bf0edaa988a4cbb04a1414a3d2249128913e6130e6a2a8528c9ef31b1  /tmp/umu.deb' | sha256sum -c
+          sudo apt-get install -y /tmp/python3-umu.deb /tmp/umu.deb
+          curl -fL --retry 3 -o /tmp/ge-proton.tar.gz https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-17/GE-Proton11-17-x86_64.tar.gz
+          echo '2ea856b78585da26858095001c2f41daae4b418c024d26aa752e7b260fe94c78  /tmp/ge-proton.tar.gz' | sha256sum -c
+          mkdir -p "$RUNNER_TEMP/proton"
+          tar -xzf /tmp/ge-proton.tar.gz -C "$RUNNER_TEMP/proton"
+          proton=$(find "$RUNNER_TEMP/proton" -maxdepth 3 -type f -name proton -print -quit)
+          test -n "$proton"
+          echo "PINNED_PROTON=$(dirname "$proton")" >> "$GITHUB_ENV"
+          command -v umu-run
+          vulkaninfo --summary || true
+      - name: Execute official installer through pinned Proton
+        run: xvfb-run -a python3 hybrid/runtime_probe.py --runtime umu --proton "$PINNED_PROTON" --output proton-result
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: official-launcher-proton-11-17
+          path: proton-result/result.json
+          if-no-files-found: warn
