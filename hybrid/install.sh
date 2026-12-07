@@ -89,5 +89,5 @@ target.write_text("[Desktop Entry]\nType=Application\nName=Firestorm Linux Updat
 PY
 fi
 echo "Installed: $app/launcher.py"
-echo "Open Firestorm Linux (Hybrid) from your application menu."
+echo "Open Firestorm (Play) from your application menu. Use Firestorm Linux Settings for maintenance."
 echo "Rollback: run this installer with --rollback."

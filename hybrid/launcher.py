@@ -23,7 +23,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = "2.0.0-rc.2"
+VERSION = "2.0.0"
 RECOMMENDED_GE = "GE-Proton11-17"
 GE_ARCHIVE_ROOT = RECOMMENDED_GE + "-x86_64"
 GE_ARCHIVE_URL = "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-17/GE-Proton11-17-x86_64.tar.gz"

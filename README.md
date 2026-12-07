@@ -2,7 +2,7 @@
 
 Unofficial Linux integration for the original Windows [Firestorm launcher](https://firestorm-servers.com). Version 2 uses the genuine launcher inside a managed UMU/GE-Proton environment rather than recreating its account, expansion and update interfaces.
 
-**Status: 2.0 release candidate development.** Alpha 16 has been confirmed working by the maintainer on CachyOS, including World of Warcraft gameplay. The known-working build is preserved on [fallback-v2-alpha16](https://github.com/szentigrad3/firestorm-native-linux-launcher/tree/fallback-v2-alpha16). Legacy 1.0.1 releases remain available and unchanged.
+**Status: 2.0.0 release preparation; not yet published.** Alpha 16 has been confirmed working by the maintainer on CachyOS, including World of Warcraft gameplay. The known-working build is preserved on [fallback-v2-alpha16](https://github.com/szentigrad3/firestorm-native-linux-launcher/tree/fallback-v2-alpha16). The simplified RC2 startup and installer were also confirmed on CachyOS; the exact tested source is retained on [fallback-v2-rc2](https://github.com/szentigrad3/firestorm-native-linux-launcher/tree/fallback-v2-rc2). Legacy 1.0.1 releases remain available and unchanged.
 
 ## Installation
 
@@ -10,7 +10,7 @@ Development builds are available from [GitHub Actions](https://github.com/szenti
 
 Three packaging formats share the same installer and managed data:
 
-- Single-file Python archive: run `python3 firestorm-linux-2.0.0-rc.2.pyz`.
+- Single-file Python archive: run `python3 firestorm-linux-2.0.0.pyz`.
 - Standard tar.gz: extract it and run `sh install.sh`.
 - x86-64 AppImage: make executable and run it, or set `APPIMAGE_EXTRACT_AND_RUN=1` to avoid FUSE.
 
@@ -35,7 +35,7 @@ On subsequent runs, **Firestorm (Play)** opens the official launcher without cre
 
 Version 2 uses a separate managed prefix at `~/.local/share/firestorm-hybrid/prefix` by default. It does not automatically import credentials, delete or overwrite version 1 prefixes, or move game files. To reuse a game, select **Link existing game** in the native setup UI, then locate the mapped Windows drive in the matching expansion within the official launcher. Keep backups of settings and addons; official repair or patching can modify game files.
 
-For Alpha 16 users, close Firestorm before upgrading. Installing the newer wrapper preserves saved Proton settings, WebView profile, linked drives, game files, and prefix. Do not reinstall the Windows launcher merely to update the Linux wrapper.
+For existing 2.0 alpha and release-candidate users, close Firestorm before upgrading. Installing the newer wrapper preserves saved Proton settings, WebView profile, linked drives, game files, and prefix. Do not reinstall the Windows launcher merely to update the Linux wrapper.
 
 ## Troubleshooting
 
@@ -46,9 +46,9 @@ For Alpha 16 users, close Firestorm before upgrading. Installing the newer wrapp
 
 ## Validation and limitations
 
-Automated checks cover package reproducibility, installer/upgrade/rollback behavior, prefix preservation, desktop shortcuts, process recovery, and real graphical controller smoke tests. AppImage installation and upgrade passed in extract-and-run mode. Alpha 16 official dashboard and gameplay are maintainer-confirmed on CachyOS. Real Steam-client launching, official launcher self-update, game patching, other distributions and native FUSE mounting are not yet independently verified. The v1 native addon catalogue is not reproduced by the hybrid wrapper; availability of equivalent features depends on the official launcher.
+Automated checks cover package reproducibility, installer/upgrade/rollback behavior, prefix preservation, desktop shortcuts, process recovery, and real graphical controller smoke tests. AppImage installation and upgrade passed in extract-and-run mode. Alpha 16 official dashboard and gameplay, and RC2 installation and direct startup, are maintainer-confirmed on CachyOS. Real Steam-client launching, official launcher self-update, game patching, other distributions and native FUSE mounting are not yet independently verified. The v1 native addon catalogue is not reproduced by the hybrid wrapper; availability of equivalent features depends on the official launcher.
 
-See [hybrid/README.md](hybrid/README.md) for technical commands and historical development notes.
+See [release notes](RELEASE_NOTES_2.0.0.md) and [hybrid/README.md](hybrid/README.md) for technical commands and historical development notes.
 
 ## Disclaimer
 
