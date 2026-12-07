@@ -87,6 +87,21 @@ def main():
             print("UMU:", shutil.which("umu-run", path=runtime_env(manager)["PATH"]) or "not found")
             print(dependency_guidance(distro_id()))
         else:
+            # Normal desktop launch offers the missing dependency once per launch.
+            # CLI status/doctor and explicit subcommands remain non-interactive.
+            if (not args.arguments or args.arguments == ["gui"]) and not shutil.which("umu-run", path=runtime_env(manager)["PATH"]):
+                import tkinter as tk
+                from tkinter import messagebox
+                root = tk.Tk()
+                root.withdraw()
+                try:
+                    if messagebox.askyesno("Firestorm runtime setup", "UMU is missing. Download the pinned official UMU 1.4.4 standalone launcher into Firestorm's user-local data directory? No administrator access is required.", parent=root):
+                        try:
+                            install_umu(manager)
+                        except Exception as exc:
+                            messagebox.showerror("UMU setup failed", str(exc), parent=root)
+                finally:
+                    root.destroy()
             launcher = Path(__file__).resolve().with_name("launcher.py")
             os.execve(sys.executable, [sys.executable, str(launcher), *(args.arguments or ["gui"])],
                       runtime_env(manager))
