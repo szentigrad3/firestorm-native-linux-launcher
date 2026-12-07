@@ -149,3 +149,16 @@ python3 hybrid/launcher.py launch
 ```
 
 The managed runner lives in the wrapper's data directory under runners/GE-Proton11-17-x86_64. Use `install --no-proton-download` to skip acquisition. UMU must still be installed separately; the wrapper does not request administrator privileges. Older unpatched Python versions without tarfile.data_filter must be upgraded for automatic acquisition. The runtime CI now exercises the production downloader against the genuine upstream archive, replacing the earlier shell extraction. Full archive compatibility and launcher rendering remain pending until that job completes.
+
+## Alpha 11 package follow-up: wrapper updates
+
+The user-local package now installs update.py beside launcher.py. From a normal installation, check or explicitly apply a newer compatible published release:
+
+```sh
+python3 ~/.local/share/firestorm-hybrid-app/update.py
+python3 ~/.local/share/firestorm-hybrid-app/update.py --preview --apply
+```
+
+Use the actual XDG_DATA_HOME path if customized. Stable releases are selected by default; --preview opts into prereleases. --apply downloads only assets from this project's GitHub release path, validates the accompanying SHA-256, checks exact regular-file archive membership and the embedded wrapper version, then invokes the package installer. The existing installer locks prevent replacement during a managed session or concurrent installation, and a stale source hash prevents replacing a wrapper that changed during download. The checksum detects corruption; it is not an independently signed release. No automatic background update or new release is configured. Rollback restores the previous launcher.py only, not the updater, compatibility runtime or game.
+
+This package-only follow-up deliberately retains Alpha 11's launcher version and does not change runtime-probe inputs while the live test is pending.
