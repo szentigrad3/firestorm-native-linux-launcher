@@ -126,6 +126,19 @@ def install_umu(manager, emit=print):
             os.replace(stage, directory / "umu-run")
         emit("Verified user-local UMU " + UMU_VERSION + " installed.")
 
+def runtime_command(arguments):
+    # Global launcher options may precede the subcommand.
+    value_options = {"--proton", "--webview", "--gamemode", "--mangohud", "--gamescope", "--resolution"}
+    it = iter(arguments)
+    for arg in it:
+        if arg in value_options:
+            next(it, None)
+        elif arg.split("=", 1)[0] in value_options and "=" in arg:
+            continue
+        elif not arg.startswith("-"):
+            return arg
+    return "gui"
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["install-umu", "doctor", "start"])
@@ -142,7 +155,7 @@ def main():
         else:
             # Normal desktop launch checks the selected fallback before offering
             # downloads, including when an old managed copy is already present.
-            if not args.arguments or args.arguments == ["gui"]:
+            if runtime_command(args.arguments) == "gui" and not any(a in ("-h", "--help") for a in args.arguments):
                 blocker = managed_umu_blocker(manager)
                 missing = not shutil.which("umu-run", path=runtime_env(manager)["PATH"])
                 if blocker or missing:
@@ -161,7 +174,7 @@ def main():
                                 messagebox.showerror("UMU setup failed", str(exc), parent=root)
                     finally:
                         root.destroy()
-            if args.arguments and args.arguments[0] in ("install", "launch", "safe-launch", "prepare-webview", "repair"):
+            if runtime_command(args.arguments) in ("install", "open", "launch", "safe-launch", "prepare-webview", "repair") and not any(a in ("-h", "--help") for a in args.arguments):
                 blocker = managed_umu_blocker(manager)
                 if blocker:
                     raise RuntimeError(blocker)
