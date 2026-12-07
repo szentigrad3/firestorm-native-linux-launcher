@@ -69,6 +69,22 @@ def inspect_installer(installer, output):
         subprocess.run([tool, "l", "-slt", str(installer)], stdout=log,
                        stderr=subprocess.STDOUT, timeout=30, check=False)
 
+def capture_launcher(output, report, before):
+    # A title proves a visible window, not that its web content rendered.
+    # Capture after settling so a human can inspect the unauthenticated UI.
+    time.sleep(8)
+    titles = sorted(set(windows()) - before)
+    report["settled_window_titles"] = titles
+    report["settled_launcher_window"] = launcher_window(titles)
+    screenshot = output / "launcher-settled.png"
+    if shutil.which("import"):
+        try:
+            result = subprocess.run(["import", "-window", "root", str(screenshot)],
+                                    timeout=15, check=False)
+            report["launcher_screenshot"] = result.returncode == 0 and screenshot.is_file()
+        except (OSError, subprocess.TimeoutExpired):
+            report["launcher_screenshot"] = False
+
 def launcher_window(titles):
     return any(re.search(r"firestorm", title, re.I) and
                not re.search(r"setup|install|error|update", title, re.I)
@@ -138,7 +154,8 @@ def main():
             if launcher_window(set(windows()) - before):
                 report["visible_launcher_window"] = True
                 report["stage"] = "installer_auto_launch"
-                return 0
+                capture_launcher(args.output, report, before)
+                return 0 if report["settled_launcher_window"] else 1
             report["stage"] = "launch"
             before = set(windows())
             with (args.output / "launch.log").open("wb") as log:
@@ -151,6 +168,7 @@ def main():
                         titles = set(windows()) - before
                         if launcher_window(titles):
                             report["visible_launcher_window"] = True
+                            capture_launcher(args.output, report, before)
                             break
                         if proc.poll() is not None and proc.returncode != 0:
                             break
@@ -165,7 +183,7 @@ def main():
                             os.killpg(proc.pid, signal.SIGKILL)
                             proc.wait()
             report["stage"] = "window_detected" if report["visible_launcher_window"] else "window_not_detected"
-            return 0 if report["visible_launcher_window"] else 1
+            return 0 if report["visible_launcher_window"] and report.get("settled_launcher_window") else 1
         except Exception as exc:
             report["error"] = type(exc).__name__ + ": " + str(exc)
             return 1
