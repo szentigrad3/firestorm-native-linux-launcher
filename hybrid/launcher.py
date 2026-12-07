@@ -21,7 +21,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = "2.0.0-alpha.12"
+VERSION = "2.0.0-alpha.13"
 RECOMMENDED_GE = "GE-Proton11-17"
 GE_ARCHIVE_ROOT = RECOMMENDED_GE + "-x86_64"
 GE_ARCHIVE_URL = "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-17/GE-Proton11-17-x86_64.tar.gz"
@@ -220,8 +220,16 @@ class Manager:
         # Never disable browser sandboxing or certificate verification.
         env.pop("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", None)
         env.pop("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", None)
-        if self.settings["webview"] == "software":
+        # Keep the proven X11 path on desktops offering XWayland. Native Wine
+        # Wayland is opt-in through the host only when no X display exists.
+        if env.get("DISPLAY"):
+            for key in ("PROTON_ENABLE_WAYLAND", "PROTON_USE_WAYLAND"):
+                env.pop(key, None)
+            env.pop("WAYLAND_DISPLAY", None)
+        if self.settings["webview"] in ("software", "opengl"):
             env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "--disable-gpu"
+        if self.settings["webview"] == "opengl":
+            env["PROTON_USE_WINED3D"] = "1"
         if self.settings["webview"] == "debug":
             env["UMU_LOG"] = "debug"
             env["PROTON_LOG"] = "1"
@@ -604,15 +612,20 @@ class Manager:
             raise ValueError("Release metadata exceeded size limit.")
         return find_update(json.loads(data), preview=preview)
 
-    def launch_safe(self, emit=print):
+    def launch_safe(self, emit=print, profile="software"):
         # Temporary recovery mode; never change persisted preferences.
+        if profile not in ("software", "opengl"):
+            raise ValueError("Unsupported recovery profile.")
+        emit("Recovery profile: " + profile + ". Close the launcher before changing modes.")
+        if profile == "opengl":
+            emit("OpenGL fallback affects the entire session; use normal launch for gameplay.")
         with self.locked():
             exe = self.launcher()
             if exe is None:
                 raise RuntimeError("Install or select the official launcher first.")
             previous = self.settings.copy()
             try:
-                self.settings.update(webview="software", gamemode="off",
+                self.settings.update(webview=profile, gamemode="off",
                                      mangohud="off", gamescope="off")
                 self.run(exe, emit, performance=False)
             finally:
@@ -630,6 +643,10 @@ class Manager:
                   "webview_versions": system["webview_versions"], "recommended_proton": RECOMMENDED_GE,
                   "recommended_installed": system["recommended_installed"],
                   "profiles": {k: self.settings[k] for k in ("gamemode", "mangohud", "gamescope")},
+                  "selected_runner_name": Path(self.settings["proton"]).name if self.settings["proton"] else "UMU default",
+                  "x11_available": bool(os.environ.get("DISPLAY")),
+                  "wayland_available": bool(os.environ.get("WAYLAND_DISPLAY")),
+                  "inherited_wayland_override": any(os.environ.get(k) for k in ("PROTON_USE_WAYLAND", "PROTON_ENABLE_WAYLAND")),
                   "proton": "custom path" if "/" in self.settings["proton"] else
                             ("GE-Proton" if self.settings["proton"] == "GE-Proton" else "other/default"),
                   "note": "No raw logs or account data included; review before sharing."}
@@ -714,7 +731,7 @@ def gui(manager, smoke=False):
     profiles.pack(fill="x")
     ttk.Label(profiles, text="WebView compatibility").pack(side="left")
     webview = tk.StringVar(value=manager.settings["webview"])
-    ttk.Combobox(profiles, textvariable=webview, values=["default", "software", "debug"], state="readonly", width=14).pack(side="left", padx=8)
+    ttk.Combobox(profiles, textvariable=webview, values=["default", "software", "opengl", "debug"], state="readonly", width=14).pack(side="left", padx=8)
     gamemode = tk.BooleanVar(value=manager.settings["gamemode"] == "on")
     ttk.Checkbutton(profiles, text="GameMode", variable=gamemode).pack(side="left", padx=8)
     performance = ttk.Frame(frame)
@@ -822,6 +839,11 @@ def gui(manager, smoke=False):
         button = ttk.Button(actions, text=label, command=action, style="Primary.TButton" if label == "Open official launcher" else "TButton")
         button.pack(side="left", padx=(0, 4))
         buttons.append(button)
+    recovery = ttk.Frame(frame)
+    recovery.pack(fill="x", pady=4)
+    fallback = ttk.Button(recovery, text="OpenGL recovery (login only)", command=lambda: start(lambda emit: manager.launch_safe(emit, profile="opengl")))
+    fallback.pack(side="left")
+    buttons.append(fallback)
     footer = ttk.Frame(frame)
     footer.pack(fill="x")
     ttk.Button(footer, text="Official download page", command=lambda: webbrowser.open(DOWNLOAD_PAGE)).pack(side="left")
@@ -889,7 +911,7 @@ def gui(manager, smoke=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--proton", help="GE-Proton, version name, or absolute Proton path")
-    parser.add_argument("--webview", choices=["default", "software", "debug"])
+    parser.add_argument("--webview", choices=["default", "software", "opengl", "debug"])
     parser.add_argument("--gamemode", choices=["on", "off"])
     parser.add_argument("--mangohud", choices=["on", "off"])
     parser.add_argument("--gamescope", choices=["on", "off"])
@@ -897,7 +919,8 @@ def main():
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("gui")
     commands.add_parser("gui-smoke", help=argparse.SUPPRESS)
-    commands.add_parser("safe-launch")
+    safe = commands.add_parser("safe-launch")
+    safe.add_argument("--opengl", action="store_true", help="Use WineD3D OpenGL for this session; not recommended for gameplay.")
     commands.add_parser("prepare-webview")
     commands.add_parser("acquire-proton")
     commands.add_parser("export-diagnostics")
@@ -952,7 +975,7 @@ def main():
         elif args.command == "prepare-webview":
             manager.prepare_webview()
         elif args.command == "safe-launch":
-            manager.launch_safe()
+            manager.launch_safe(profile="opengl" if args.opengl else "software")
         elif args.command == "export-diagnostics":
             print(manager.export_diagnostics())
         elif args.command == "doctor":
