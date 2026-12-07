@@ -1,6 +1,7 @@
 #!/bin/sh
-# Install the hybrid wrapper for the current user; never modify the Wine prefix.
+# Install or roll back only the hybrid wrapper for the current user.
 set -eu
+[ "$(id -u)" -ne 0 ] || { echo "Do not run as root." >&2; exit 1; }
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 python=$(command -v python3) || { echo "Python 3.10+ required" >&2; exit 1; }
 "$python" -c 'import sys; assert sys.version_info >= (3, 10); import tkinter' || {
@@ -9,11 +10,29 @@ python=$(command -v python3) || { echo "Python 3.10+ required" >&2; exit 1; }
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 app="$data/firestorm-hybrid-app"
 mkdir -p "$app"
+case "${1:-}" in
+    "") source="$here/launcher.py" ;;
+    --rollback) source="$app/launcher.previous.py"
+        [ -f "$source" ] || { echo "No previous wrapper available." >&2; exit 1; } ;;
+    *) echo "Usage: sh install.sh [--rollback]" >&2; exit 2 ;;
+esac
+# Serialize installers, and refuse replacement while a managed session is active.
+exec 8>"$app/install.lock"
+flock -n 8 || { echo "Another installation is active." >&2; exit 1; }
+mkdir -p "$data/firestorm-hybrid"
+exec 9>"$data/firestorm-hybrid/session.lock"
+flock -n 9 || { echo "Close the official launcher first." >&2; exit 1; }
 tmp=$(mktemp "$app/.launcher.XXXXXX")
-trap 'rm -f "$tmp"' EXIT HUP INT TERM
-install -m 0755 "$here/launcher.py" "$tmp"
+backup=$(mktemp "$app/.previous.XXXXXX")
+trap 'rm -f "$tmp" "$backup"' EXIT HUP INT TERM
+install -m 0755 "$source" "$tmp"
+"$python" -c 'import ast,sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$tmp"
+if [ -f "$app/launcher.py" ]; then
+    install -m 0755 "$app/launcher.py" "$backup"
+    mv -f "$backup" "$app/launcher.previous.py"
+fi
 mv -f "$tmp" "$app/launcher.py"
 "$python" "$app/launcher.py" shortcut
 echo "Installed: $app/launcher.py"
 echo "Open Firestorm Linux (Hybrid) from your application menu."
-echo "To inspect dependencies: $python $app/launcher.py doctor"
+echo "Rollback: run this installer with --rollback."
