@@ -140,24 +140,27 @@ def main():
             print(dependency_guidance(distro_id()))
             print(sandbox_guidance(sandbox_status(manager)))
         else:
-            # Normal desktop launch offers the missing dependency once per launch.
-            # CLI status/doctor and explicit subcommands remain non-interactive.
-            if (not args.arguments or args.arguments == ["gui"]) and not shutil.which("umu-run", path=runtime_env(manager)["PATH"]):
-                import tkinter as tk
-                from tkinter import messagebox
-                root = tk.Tk()
-                root.withdraw()
-                try:
-                    blocker = managed_umu_blocker(manager)
-                    if blocker:
-                        messagebox.showwarning("System UMU required", blocker, parent=root)
-                    elif messagebox.askyesno("Firestorm runtime setup", "UMU is missing. Download the pinned official UMU 1.4.4 standalone launcher into Firestorm's user-local data directory? No administrator access is required.", parent=root):
-                        try:
-                            install_umu(manager)
-                        except Exception as exc:
-                            messagebox.showerror("UMU setup failed", str(exc), parent=root)
-                finally:
-                    root.destroy()
+            # Normal desktop launch checks the selected fallback before offering
+            # downloads, including when an old managed copy is already present.
+            if not args.arguments or args.arguments == ["gui"]:
+                blocker = managed_umu_blocker(manager)
+                missing = not shutil.which("umu-run", path=runtime_env(manager)["PATH"])
+                if blocker or missing:
+                    import tkinter as tk
+                    from tkinter import messagebox
+                    root = tk.Tk()
+                    root.withdraw()
+                    try:
+                        if blocker:
+                            messagebox.showwarning("System UMU required", blocker, parent=root)
+                            return 1
+                        if messagebox.askyesno("Firestorm runtime setup", "UMU is missing. Download the pinned official UMU 1.4.4 standalone launcher into Firestorm's user-local data directory? No administrator access is required.", parent=root):
+                            try:
+                                install_umu(manager)
+                            except Exception as exc:
+                                messagebox.showerror("UMU setup failed", str(exc), parent=root)
+                    finally:
+                        root.destroy()
             if args.arguments and args.arguments[0] in ("install", "launch", "safe-launch", "prepare-webview", "repair"):
                 blocker = managed_umu_blocker(manager)
                 if blocker:
