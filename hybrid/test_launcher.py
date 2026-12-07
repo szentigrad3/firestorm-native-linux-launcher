@@ -1,5 +1,6 @@
 import tempfile
 import io
+import json
 import tarfile
 import unittest
 from pathlib import Path
