@@ -36,3 +36,25 @@ python3 hybrid/launcher.py runners
 WebView2 installation or rendering can still fail under Wine/Proton. This is a recovery mechanism, not a verified fix. The official updater is responsible for updating the installed Windows executable; known launcher filenames are rediscovered in standard application directories if the saved executable disappears. Ambiguous discoveries require manual selection.
 
 References: https://firestorm-servers.com/en/welcome/play and https://man.archlinux.org/man/umu.1.en .
+
+## Alpha 3: reuse an existing game
+
+Firestorm officially supports linking existing full clients: https://firestorm-servers.com/en/news/post/554 .
+
+1. Initialise the new managed prefix by installing the official launcher.
+2. Close the official launcher.
+3. Choose Find existing games or Link existing game. Discovery is bounded to standard locations; manually choose other paths. A recognised WoW executable does not establish that this is a Firestorm client.
+4. Reopen the official launcher, choose the correct expansion, and locate the game at the displayed Windows drive letter (for example F:\).
+5. Let the official launcher verify or update it. Its updater can change your game files, so keep backups of important settings/addons.
+
+No game files are moved or copied by the wrapper. Drive mappings are persistent and existing mappings are not overwritten. This has not been verified through the official Windows file picker or updater yet.
+
+CLI examples:
+```sh
+python3 hybrid/launcher.py scan-games ~/Games
+python3 hybrid/launcher.py link-game "$HOME/Games/Firestorm"
+python3 hybrid/launcher.py --gamemode on launch
+python3 hybrid/launcher.py shortcut
+```
+
+GameMode is optional and wraps the whole UMU session; whether its effect reaches the game is a runtime test. Diagnostics report the presence of MangoHud, Gamescope and Vulkan tools but do not enable them. The desktop shortcut points to this source checkout and will need recreating if it moves.
