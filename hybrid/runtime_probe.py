@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Disposable, credential-free official launcher runtime probe under X11/Xvfb."""
 import argparse
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -111,7 +112,17 @@ def main():
               "stage": "initialization", "webview_versions": [], "launch_exit": None,
               "offline_webview_requested": args.prepare_webview, "offline_webview_exit": None,
               "install_mode": args.install_mode, "installer_windows": []}
-    with tempfile.TemporaryDirectory(prefix="firestorm-probe-") as temp:
+    # UMU/Wine descendants can outlive their launcher process group and still
+    # write registry/cache files. Never recursively delete a live probe prefix.
+    # Disposable CI runners reclaim this isolated directory at VM teardown.
+    # Local probe users can remove the printed directory after the session ends.
+    workspace = (nullcontext(tempfile.mkdtemp(prefix="firestorm-probe-",
+                                             dir=os.environ.get("RUNNER_TEMP") or None))
+                 if args.runtime == "umu" else tempfile.TemporaryDirectory(prefix="firestorm-probe-"))
+    with workspace as temp:
+        if args.runtime == "umu":
+            report["prefix_cleanup"] = "deferred_until_runner_teardown" if os.environ.get("GITHUB_ACTIONS") == "true" else "manual_after_session_exit"
+            print("Isolated probe workspace retained: " + temp, flush=True)
         manager = Manager(Path(temp))
         manager.settings["proton"] = args.proton
         env = manager.environment(performance=False)
