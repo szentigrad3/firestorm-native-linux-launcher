@@ -84,3 +84,20 @@ The exported JSON omits raw logs, account data, local paths and game names; it s
 The package installer rejects root execution, serializes installation, refuses to replace the wrapper during an active managed session, syntax-checks the incoming file and retains one previous wrapper. Run `sh install.sh --rollback` from an extracted Alpha 5 or newer package to swap back to the previous wrapper. This does not roll back the Windows launcher, Proton, settings or game files. The installer depends on the standard Linux flock utility.
 
 CI adds an Xvfb graphical smoke test, desktop-file validation and installation/reinstallation/rollback checks. These exercise the Linux frontend, not the official Windows authentication or updater. Live official launcher and game testing are still required.
+
+## Alpha 6: official runtime investigation and update checks
+
+The wrapper can check GitHub for newer compatible published packages:
+```sh
+python3 hybrid/launcher.py check-updates
+python3 hybrid/launcher.py check-updates --preview
+```
+The check excludes drafts, incompatible asset formats and older releases. It does not install or execute downloaded updates automatically. The GUI checks preview releases on explicit request. Use the release page and package checksum before installing.
+
+A community report on Firestorm's Spanish forum (Cataclysm, launcher 2.0.13/2.0.15) identifies GE-Proton11-1 as a working candidate for 2.0.15, and mentions WebView2, vcrun2022 and d3dcompiler_47. This is anecdotal, not our validation. Choose an already installed GE-Proton11-1 directory in the Proton selector or supply its absolute path. The wrapper does not adopt the reported sandbox-disabling flag, delete shared UMU runtime data, or kill unrelated Wine sessions.
+
+The new runtime_probe.py downloads the official installer into a disposable prefix, attempts NSIS-style silent installation, and checks for a visible launcher window without entering credentials. CI runs a real Wine baseline, not Proton. On a Linux host with UMU, Xvfb and xdotool installed, the equivalent isolated probe is:
+```sh
+xvfb-run -a python3 hybrid/runtime_probe.py --runtime umu --output runtime-result
+```
+Use --proton /absolute/path/to/GE-Proton11-1 for a pinned test. This may download a runner/runtime through UMU. A matching window title is only a startup signal; it does not prove the browser rendered or authentication, self-update or game execution work. Silent installer support is an assumption being tested. No game data or account credentials are used.
