@@ -1012,12 +1012,15 @@ def gui(manager, smoke=False, quick=False, initial_message="", first_run=False):
     x11 = ttk.Button(recovery, text="X11 recovery", command=lambda: start(lambda emit: manager.launch_safe(emit, profile="x11")))
     x11.pack(side="left", padx=4)
     buttons.append(x11)
-    stop_button = ttk.Button(recovery, text="Stop active session", command=stop_session, state="disabled")
-    stop_button.pack(side="left", padx=4)
+    stop_button = ttk.Button(frame, text="Stop active session", command=stop_session, state="disabled")
+    stop_button.pack(anchor="e", pady=(8, 0))
     footer = ttk.Frame(recovery_page)
     footer.pack(fill="x")
-    ttk.Button(footer, text="Official download page", command=lambda: webbrowser.open(DOWNLOAD_PAGE)).pack(side="left")
-    ttk.Button(footer, text="Diagnostics", command=lambda: append(json.dumps(manager.doctor(), indent=2))).pack(side="left", padx=6)
+    ttk.Button(launch_page, text="Official download page", command=lambda: webbrowser.open(DOWNLOAD_PAGE)).pack(anchor="w", pady=2)
+    def show_diagnostics():
+        append(json.dumps(manager.doctor(), indent=2))
+        tabs.select(activity_page)
+    ttk.Button(footer, text="Diagnostics", command=show_diagnostics).pack(side="left", padx=6)
     repair = ttk.Button(footer, text="Repair WebView2", command=lambda: (
         start(lambda emit: manager.repair_component("webview2", emit))
         if messagebox.askyesno("Repair WebView2", "Run Winetricks WebView2 installation in the managed prefix? This changes the prefix and may not work with every Proton version.") else None))
@@ -1046,11 +1049,11 @@ def gui(manager, smoke=False, quick=False, initial_message="", first_run=False):
     for label, action in (("Find existing games", lambda: start(scan)), ("Link existing game", link),
                           ("Create desktop shortcut", lambda: start(lambda emit: emit(str(manager.create_shortcut()))))):
         button = ttk.Button(library, text=label, command=action)
-        button.pack(side="left", padx=4)
+        button.pack(side="left", padx=2)
         buttons.append(button)
-    diagnostic = ttk.Button(library, text="Export diagnostics",
+    diagnostic = ttk.Button(recovery_page, text="Export diagnostics",
                             command=lambda: start(lambda emit: emit("Report: " + str(manager.export_diagnostics()))))
-    diagnostic.pack(side="left", padx=4)
+    diagnostic.pack(anchor="w", pady=8)
     buttons.append(diagnostic)
     updates = ttk.Frame(launch_page)
     updates.pack(fill="x", pady=4)
@@ -1086,6 +1089,8 @@ def gui(manager, smoke=False, quick=False, initial_message="", first_run=False):
     if initial_message:
         append(initial_message)
         tabs.select(activity_page)
+    elif not first_run:
+        tabs.select(settings_page)
     if smoke:
         # Real Tk widgets and layout, no external processes or account access.
         root.update_idletasks()
