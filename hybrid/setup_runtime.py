@@ -45,6 +45,39 @@ def runtime_env(manager):
     env["PATH"] = env.get("PATH", os.defpath) + os.pathsep + path
     return env
 
+def sandbox_status(manager):
+    """Read-only host diagnostic: never change sysctl, AppArmor or privileges."""
+    result = {"bubblewrap": shutil.which("bwrap", path=runtime_env(manager)["PATH"]),
+              "apparmor_userns_restricted": None, "namespace_probe": "unavailable"}
+    try:
+        result["apparmor_userns_restricted"] = Path(
+            "/proc/sys/kernel/apparmor_restrict_unprivileged_userns").read_text().strip() == "1"
+    except OSError:
+        pass
+    if result["bubblewrap"]:
+        try:
+            probe = subprocess.run([result["bubblewrap"], "--ro-bind", "/", "/",
+                                    "--unshare-user", "/bin/true"],
+                                   env=runtime_env(manager), capture_output=True,
+                                   text=True, timeout=10)
+            result["namespace_probe"] = "passed" if probe.returncode == 0 else "failed"
+            if probe.returncode:
+                result["detail"] = probe.stderr.strip()[-1000:]
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            result["namespace_probe"] = "failed"
+            result["detail"] = str(exc)
+    return result
+
+def sandbox_guidance(info):
+    if info["namespace_probe"] == "failed":
+        return ("Linux user namespace probe failed. Prefer the distribution's UMU package "
+                "and its supported Bubblewrap/AppArmor policy. Ask your system administrator "
+                "to verify the distribution profile if required. Firestorm never disables "
+                "AppArmor or container security. " + info.get("detail", ""))
+    if info["namespace_probe"] == "unavailable":
+        return "Host bubblewrap not detected; the compatibility runtime may require additional distro prerequisites."
+    return "Host Bubblewrap namespace probe passed."
+
 def install_umu(manager, emit=print):
     with manager.locked():
         if shutil.which("umu-run", path=runtime_env(manager)["PATH"]):
@@ -88,6 +121,7 @@ def main():
         elif args.command == "doctor":
             print("UMU:", shutil.which("umu-run", path=runtime_env(manager)["PATH"]) or "not found")
             print(dependency_guidance(distro_id()))
+            print(sandbox_guidance(sandbox_status(manager)))
         else:
             # Normal desktop launch offers the missing dependency once per launch.
             # CLI status/doctor and explicit subcommands remain non-interactive.
@@ -104,6 +138,10 @@ def main():
                             messagebox.showerror("UMU setup failed", str(exc), parent=root)
                 finally:
                     root.destroy()
+            if args.arguments and args.arguments[0] in ("install", "launch", "safe-launch", "prepare-webview", "repair"):
+                info = sandbox_status(manager)
+                if info["namespace_probe"] != "passed":
+                    print(sandbox_guidance(info), file=sys.stderr)
             launcher = Path(__file__).resolve().with_name("launcher.py")
             os.execve(sys.executable, [sys.executable, str(launcher), *(args.arguments or ["gui"])],
                       runtime_env(manager))
