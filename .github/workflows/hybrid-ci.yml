@@ -44,6 +44,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb xauth desktop-file-utils
+      - name: Test complete installed update pipeline with local release fixture
+        run: python3 hybrid/integration_update.py
       - name: Test desktop install, rollback and real Tk display
         run: |
           export XDG_DATA_HOME="$(mktemp -d)"
