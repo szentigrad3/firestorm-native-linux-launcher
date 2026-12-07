@@ -95,7 +95,17 @@ def main():
         report["stage"] = "install"
         report["install_exit"] = command(bootstrap + ["start", "install"], output / "install.log", 1000)
         if report["install_exit"]:
-            print((output / "install.log").read_text(errors="replace")[-4000:], flush=True)
+            details = (output / "install.log").read_text(errors="replace")
+            print(details[-4000:], flush=True)
+            # The standalone fallback must respect the host's namespace policy.
+            # This is an observed supported refusal, not a successful launch.
+            if (args.umu_source == "managed"
+                    and "Standalone UMU cannot use this host's restricted user namespaces." in details
+                    and "No system security settings have been changed." in details):
+                report["stage"] = "host_policy_blocked"
+                report["runtime_tested"] = False
+                report["host_policy_refusal_verified"] = True
+                return 77
             return 1
         report["stage"] = "status"
         status = subprocess.run(bootstrap + ["start", "status"], capture_output=True,
