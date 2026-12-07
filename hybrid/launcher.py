@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import datetime
+import platform
 import fcntl
 import hashlib
 import json
@@ -18,7 +19,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = "2.0.0-alpha.2"
+VERSION = "2.0.0-alpha.3"
 DOWNLOAD_PAGE = "https://firestorm-servers.com/en/welcome/play"
 INSTALLER_URL = "https://app-cdn.firestorm-servers.com/launcher-tauri/Firestorm%20Launcher%20Setup.exe"
 LAUNCHER_NAMES = {"firestormlauncher.exe", "firestorm launcher.exe", "firestorm-launcher.exe"}
@@ -40,6 +41,68 @@ def check_pe(path):
         if handle.read(4) != b"PE\0\0":
             raise ValueError("Invalid Windows PE signature.")
 
+GAME_EXES = {"wow.exe", "wow-64.exe", "wowretail.exe", "wowclassic.exe", "wowclassic-64.exe"}
+
+def game_folder(path):
+    path = Path(path).expanduser().resolve()
+    if not path.is_dir():
+        return False
+    try:
+        return any(p.is_file() and p.name.casefold() in GAME_EXES for p in path.iterdir())
+    except OSError:
+        return False
+
+def desktop_arg(value):
+    # Desktop Entry Exec quoting is not shell quoting.
+    if any(c in value for c in "\n\r\x00"):
+        raise ValueError("Invalid desktop shortcut path.")
+    value = value.replace("%", "%%")
+    value = "".join(("\\" + c) if c in '\\"#!/usr/bin/env python3
+"""Firestorm Linux hybrid launcher - experimental compatibility frontend."""
+import argparse
+import contextlib
+import datetime
+import platform
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import queue
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import urllib.parse
+import urllib.request
+import webbrowser
+
+VERSION = "2.0.0-alpha.3"
+DOWNLOAD_PAGE = "https://firestorm-servers.com/en/welcome/play"
+INSTALLER_URL = "https://app-cdn.firestorm-servers.com/launcher-tauri/Firestorm%20Launcher%20Setup.exe"
+LAUNCHER_NAMES = {"firestormlauncher.exe", "firestorm launcher.exe", "firestorm-launcher.exe"}
+COMPONENTS = {"webview2", "vcrun2022", "corefonts"}
+MAX_INSTALLER = 512 * 1024 * 1024
+
+def data_root():
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "firestorm-hybrid"
+
+def check_pe(path):
+    with path.open("rb") as handle:
+        header = handle.read(64)
+        if len(header) != 64 or header[:2] != b"MZ":
+            raise ValueError("Not a Windows executable; download the installer from Firestorm.")
+        offset = int.from_bytes(header[60:64], "little")
+        if offset < 64 or offset > 16 * 1024 * 1024:
+            raise ValueError("Invalid executable header.")
+        handle.seek(offset)
+        if handle.read(4) != b"PE\0\0":
+            raise ValueError("Invalid Windows PE signature.")
+
+' else c for c in value)
+    return ('"' + value + '"').replace("\\", "\\\\")
+
 class HTTPSOnly(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if urllib.parse.urlsplit(newurl).scheme.lower() != "https":
@@ -54,7 +117,7 @@ class Manager:
         self.config = self.root / "settings.json"
         self.logdir = self.root / "logs"
         self.logdir.mkdir(mode=0o700, exist_ok=True)
-        self.settings = {"proton": "GE-Proton", "launcher": "", "webview": "default"}
+        self.settings = {"proton": "GE-Proton", "launcher": "", "webview": "default", "gamemode": "off"}
         if self.config.exists():
             loaded = json.loads(self.config.read_text())
             if not isinstance(loaded, dict):
@@ -109,7 +172,76 @@ class Manager:
             env["UMU_LOG"] = "debug"
             env["PROTON_LOG"] = "1"
             env["PROTON_LOG_DIR"] = str(self.logdir)
+        if self.settings["gamemode"] == "on":
+            # Applies to the managed session, not just the game.
+            if not shutil.which("gamemoderun"):
+                raise RuntimeError("GameMode selected but gamemoderun is not installed.")
         return env
+
+    def discover_games(self, roots=None):
+        if roots is None:
+            roots = [Path.home() / "Games", Path.home() / "games",
+                     self.prefix / "drive_c/Games",
+                     Path.home() / "Games/firestorm-native-prefix/drive_c/Games"]
+        found = set()
+        for root in roots:
+            root = Path(root).expanduser().resolve()
+            if not root.is_dir():
+                continue
+            count = 0
+            for directory, dirs, files in os.walk(root, followlinks=False):
+                count += 1
+                if count > 3000:
+                    break
+                dirs[:] = sorted(d for d in dirs if d.casefold() not in
+                    {"data", "cache", "interface", "wtf", "logs", ".git", "screenshots"}
+                    and not (Path(directory) / d).is_symlink())
+                if len(Path(directory).relative_to(root).parts) >= 3:
+                    dirs[:] = []
+                if any(name.casefold() in GAME_EXES for name in files) and game_folder(directory):
+                    found.add(str(Path(directory).resolve()))
+                    dirs[:] = []
+        return sorted(found)
+
+    def link_game(self, path):
+        target = Path(path).expanduser().resolve()
+        if not game_folder(target):
+            raise ValueError("Choose an existing WoW folder containing a recognised game executable.")
+        with self.locked():
+            dos = self.prefix / "dosdevices"
+            if not (self.prefix / "drive_c").is_dir() or not dos.is_dir():
+                raise RuntimeError("Install or initialise the official launcher first.")
+            for letter in "fghijklmnopqrstuvwxy":
+                drive = dos / (letter + ":")
+                if drive.is_symlink() and drive.resolve() == target:
+                    return letter.upper() + ":\\"
+            for letter in "fghijklmnopqrstuvwxy":
+                drive = dos / (letter + ":")
+                if os.path.lexists(drive) or os.path.lexists(dos / (letter + "::")):
+                    continue
+                try:
+                    drive.symlink_to(target, target_is_directory=True)
+                except FileExistsError:
+                    continue
+                return letter.upper() + ":\\"
+            raise RuntimeError("No unused drive letters available.")
+
+    def create_shortcut(self):
+        applications = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "applications"
+        applications.mkdir(parents=True, exist_ok=True)
+        target = applications / "firestorm-hybrid.desktop"
+        command = " ".join(desktop_arg(p) for p in (sys.executable, str(Path(__file__).resolve()), "gui"))
+        contents = "[Desktop Entry]\nType=Application\nName=Firestorm Linux (Hybrid)\nExec=" + command + "\nIcon=applications-games\nTerminal=false\nCategories=Game;\n"
+        # Write only this application's own shortcut, without touching Steam or other launchers.
+        fd, tmp = tempfile.mkstemp(dir=applications)
+        try:
+            with os.fdopen(fd, "w") as handle:
+                handle.write(contents)
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, target)
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+        return target
 
     def installed_runners(self):
         roots = [Path.home() / ".local/share/Steam/compatibilitytools.d",
@@ -222,7 +354,11 @@ class Manager:
         emit("Starting " + Path(arguments[0]).name + "; log: " + str(log))
         with log.open("x", encoding="utf-8") as handle:
             os.chmod(log, 0o600)
-            result = subprocess.run([runner, *arguments], env=self.environment(),
+            env = self.environment()
+            command = [runner, *arguments]
+            if self.settings["gamemode"] == "on":
+                command.insert(0, shutil.which("gamemoderun"))
+            result = subprocess.run(command, env=env,
                                     cwd=cwd, stdout=handle,
                                     stderr=subprocess.STDOUT, check=False)
         if result.returncode:
@@ -253,6 +389,10 @@ class Manager:
                 "session": os.environ.get("XDG_SESSION_TYPE", "unknown"),
                 "webview": self.settings["webview"], "installed_proton": self.installed_runners(),
                 "winetricks": shutil.which("winetricks"),
+                "gamemode": shutil.which("gamemoderun"), "gamemode_profile": self.settings["gamemode"],
+                "architecture": platform.machine(), "kernel": platform.release(),
+                "vulkaninfo": shutil.which("vulkaninfo"), "mangohud": shutil.which("mangohud"),
+                "gamescope": shutil.which("gamescope"),
                 "free_gib": round(shutil.disk_usage(self.root).free / 1024**3, 1)}
 
 def gui(manager):
@@ -277,6 +417,8 @@ def gui(manager):
     ttk.Label(profiles, text="WebView compatibility").pack(side="left")
     webview = tk.StringVar(value=manager.settings["webview"])
     ttk.Combobox(profiles, textvariable=webview, values=["default", "software", "debug"], state="readonly", width=14).pack(side="left", padx=8)
+    gamemode = tk.BooleanVar(value=manager.settings["gamemode"] == "on")
+    ttk.Checkbutton(profiles, text="GameMode", variable=gamemode).pack(side="left", padx=8)
     actions = ttk.Frame(frame)
     actions.pack(fill="x")
     output = tk.Text(frame, height=9, wrap="word", state="disabled")
@@ -300,6 +442,7 @@ def gui(manager):
             return
         manager.settings["proton"] = proton.get().strip()
         manager.settings["webview"] = webview.get()
+        manager.settings["gamemode"] = "on" if gamemode.get() else "off"
         try:
             manager.save()
         except OSError as exc:
@@ -364,6 +507,27 @@ def gui(manager):
         if messagebox.askyesno("Repair WebView2", "Run Winetricks WebView2 installation in the managed prefix? This changes the prefix and may not work with every Proton version.") else None))
     repair.pack(side="left", padx=6)
     buttons.append(repair)
+    library = ttk.Frame(frame)
+    library.pack(fill="x", pady=5)
+    def link():
+        directory = filedialog.askdirectory(title="Select existing Firestorm game folder")
+        if directory and messagebox.askyesno("Link existing game", "Expose this folder to the official launcher? Its updater may modify the game files. No files are copied or moved by this application."):
+            def task(emit):
+                drive = manager.link_game(directory)
+                emit("In the official launcher choose the expansion and locate the existing game at " + drive)
+            start(task)
+    def scan(emit):
+        found = manager.discover_games()
+        emit("Possible existing WoW folders (not verified Firestorm):")
+        for item in found:
+            emit(item)
+        if not found:
+            emit("None in standard locations. Use Link existing game to choose manually.")
+    for label, action in (("Find existing games", lambda: start(scan)), ("Link existing game", link),
+                          ("Create desktop shortcut", lambda: start(lambda emit: emit(str(manager.create_shortcut()))))):
+        button = ttk.Button(library, text=label, command=action)
+        button.pack(side="left", padx=4)
+        buttons.append(button)
     root.protocol("WM_DELETE_WINDOW", close)
     refresh()
     poll()
@@ -373,6 +537,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--proton", help="GE-Proton, version name, or absolute Proton path")
     parser.add_argument("--webview", choices=["default", "software", "debug"])
+    parser.add_argument("--gamemode", choices=["on", "off"])
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("gui")
     commands.add_parser("status")
@@ -380,6 +545,11 @@ def main():
     install.add_argument("--file", help="Official installer already downloaded")
     commands.add_parser("launch")
     commands.add_parser("runners")
+    scan = commands.add_parser("scan-games")
+    scan.add_argument("roots", nargs="*")
+    link = commands.add_parser("link-game")
+    link.add_argument("path")
+    commands.add_parser("shortcut")
     repair = commands.add_parser("repair")
     repair.add_argument("component", choices=sorted(COMPONENTS))
     select = commands.add_parser("select")
@@ -393,7 +563,16 @@ def main():
         if args.webview is not None:
             manager.settings["webview"] = args.webview
             manager.save()
-        if args.command == "runners":
+        if args.gamemode is not None:
+            manager.settings["gamemode"] = args.gamemode
+            manager.save()
+        if args.command == "scan-games":
+            print(json.dumps(manager.discover_games(args.roots or None), indent=2))
+        elif args.command == "link-game":
+            print("Locate existing game in the official launcher at " + manager.link_game(args.path))
+        elif args.command == "shortcut":
+            print(manager.create_shortcut())
+        elif args.command == "runners":
             print(json.dumps(manager.installed_runners(), indent=2))
         elif args.command == "repair":
             manager.repair_component(args.component)
