@@ -39,6 +39,11 @@ def windows():
             titles.append(title[:200])
     return titles
 
+def launcher_window(titles):
+    return any(re.search(r"firestorm", title, re.I) and
+               not re.search(r"setup|install|error|update", title, re.I)
+               for title in titles)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime", choices=["wine", "umu"], default="umu")
@@ -54,7 +59,8 @@ def main():
     report = {"runtime": args.runtime, "proton": args.proton if args.runtime == "umu" else None,
               "installer_exit": None, "launcher_detected": False,
               "visible_launcher_window": False, "authentication_tested": False,
-              "self_update_tested": False, "game_tested": False}
+              "self_update_tested": False, "game_tested": False,
+              "stage": "initialization", "webview_versions": [], "launch_exit": None}
     with tempfile.TemporaryDirectory(prefix="firestorm-probe-") as temp:
         manager = Manager(Path(temp))
         manager.settings["proton"] = args.proton
@@ -64,13 +70,23 @@ def main():
                 env.pop(key, None)
             env["WINEDEBUG"] = "-all"
         try:
+            report["stage"] = "download"
             installer = manager.download(lambda msg: print(msg, flush=True))
+            report["stage"] = "install"
+            before = set(windows())
             report["installer_exit"] = run_bounded([runner, str(installer), "/S"],
                                                   env, args.output / "install.log", 240)
+            report["stage"] = "discovery"
+            report["webview_versions"] = manager.webview_inventory()
             exe = manager.launcher()
             report["launcher_detected"] = exe is not None
             if exe is None:
                 return 1
+            if launcher_window(set(windows()) - before):
+                report["visible_launcher_window"] = True
+                report["stage"] = "installer_auto_launch"
+                return 0
+            report["stage"] = "launch"
             before = set(windows())
             with (args.output / "launch.log").open("wb") as log:
                 proc = subprocess.Popen([runner, str(exe)], env=env, cwd=exe.parent,
@@ -80,14 +96,13 @@ def main():
                     deadline = time.monotonic() + 90
                     while time.monotonic() < deadline:
                         titles = set(windows()) - before
-                        if any(re.search(r"firestorm", title, re.I) and
-                               not re.search(r"setup|install|error|update", title, re.I)
-                               for title in titles):
+                        if launcher_window(titles):
                             report["visible_launcher_window"] = True
                             break
                         if proc.poll() is not None and proc.returncode != 0:
                             break
                         time.sleep(2)
+                    report["launch_exit"] = proc.poll()
                 finally:
                     if proc.poll() is None:
                         os.killpg(proc.pid, signal.SIGTERM)
@@ -96,13 +111,17 @@ def main():
                         except subprocess.TimeoutExpired:
                             os.killpg(proc.pid, signal.SIGKILL)
                             proc.wait()
+            report["stage"] = "window_detected" if report["visible_launcher_window"] else "window_not_detected"
             return 0 if report["visible_launcher_window"] else 1
         except Exception as exc:
             report["error"] = type(exc).__name__ + ": " + str(exc)
             return 1
         finally:
             if args.runtime == "wine" and shutil.which("wineserver"):
-                subprocess.run(["wineserver", "-k"], env=env, timeout=15, check=False)
+                try:
+                    subprocess.run(["wineserver", "-k"], env=env, timeout=15, check=False)
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    report["cleanup_error"] = type(exc).__name__
             (args.output / "result.json").write_text(json.dumps(report, indent=2) + "\n")
             print(json.dumps(report, indent=2), flush=True)
 
