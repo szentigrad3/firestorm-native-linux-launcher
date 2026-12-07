@@ -20,7 +20,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = "2.0.0-alpha.9"
+VERSION = "2.0.0-alpha.10"
 RECOMMENDED_GE = "GE-Proton11-17"
 DOWNLOAD_PAGE = "https://firestorm-servers.com/en/welcome/play"
 INSTALLER_URL = "https://app-cdn.firestorm-servers.com/launcher-tauri/Firestorm%20Launcher%20Setup.exe"
@@ -402,20 +402,23 @@ class Manager:
 
     def prepare_webview(self, emit=print):
         with self.locked():
-            self.runner()
-            if self.webview_inventory():
-                emit("WebView2 executable already detected; installation skipped.")
-                return
-            if platform.machine() not in ("x86_64", "AMD64"):
-                raise RuntimeError("Offline WebView2 preparation currently supports x86-64 only.")
-            installer = self.download_exe(WEBVIEW_INSTALLER_URL,
-                                          "MicrosoftEdgeWebView2RuntimeInstallerX64.exe", emit)
-            self.prefix.mkdir(mode=0o700, exist_ok=True)
-            self.run_command([str(installer), "/silent", "/install"], installer.parent, emit)
-            versions = self.webview_inventory()
-            if not versions:
-                raise RuntimeError("Microsoft installer exited but WebView2 was not detected.")
-            emit("Detected WebView2: " + ", ".join(versions))
+            self._prepare_webview_locked(emit)
+
+    def _prepare_webview_locked(self, emit=print):
+        self.runner()
+        if self.webview_inventory():
+            emit("WebView2 executable already detected; installation skipped.")
+            return
+        if platform.machine() not in ("x86_64", "AMD64"):
+            raise RuntimeError("Offline WebView2 preparation currently supports x86-64 only.")
+        installer = self.download_exe(WEBVIEW_INSTALLER_URL,
+                                      "MicrosoftEdgeWebView2RuntimeInstallerX64.exe", emit)
+        self.prefix.mkdir(mode=0o700, exist_ok=True)
+        self.run_command([str(installer), "/silent", "/install"], installer.parent, emit)
+        versions = self.webview_inventory()
+        if not versions:
+            raise RuntimeError("Microsoft installer exited but WebView2 was not detected.")
+        emit("Detected WebView2: " + ", ".join(versions))
 
     def repair_component(self, component, emit=print):
         if component not in COMPONENTS:
@@ -459,21 +462,34 @@ class Manager:
             raise RuntimeError(f"UMU exited with {result.returncode}. Review {log}")
         emit("UMU session finished. Log: " + str(log))
 
-    def install(self, local=None, emit=print, passive=False):
+    def install(self, local=None, emit=print, passive=False, prepare=True, silent=False):
         with self.locked():
             self.runner()
+            if passive and silent:
+                raise ValueError("Choose only one installer mode.")
+            if prepare:
+                if self.settings["proton"] == "GE-Proton":
+                    candidate = self.recommended_runner()
+                    if candidate:
+                        self.settings["proton"] = candidate
+                        self.save()
+                        emit("Selected tested Proton candidate: " + RECOMMENDED_GE)
+                    else:
+                        emit("Tested Proton version not installed locally; using selected UMU runner.")
+                emit("Preparing WebView2 before Firestorm installation...")
+                self._prepare_webview_locked(emit)
             installer = Path(local) if local else self.download(emit)
-            if passive:
+            if passive or silent:
                 installer = Path(installer).expanduser().resolve()
                 check_pe(installer)
                 self.prefix.mkdir(mode=0o700, exist_ok=True)
-                self.run_command([str(installer), "/P"], installer.parent, emit)
+                self.run_command([str(installer), "/S" if silent else "/P"], installer.parent, emit)
             else:
                 self.run(installer, emit, performance=False)
             if self.launcher():
                 emit("Official launcher detected.")
             else:
-                emit("No launcher detected at the expected path. Select the installed EXE manually.")
+                raise RuntimeError("Installer finished, but no unambiguous launcher was detected. Select the installed EXE manually.")
 
     def launch(self, emit=print):
         with self.locked():
@@ -661,10 +677,13 @@ def gui(manager, smoke=False):
             finally:
                 events.put(("done", ""))
         threading.Thread(target=work, daemon=False).start()
+    def install_official(local=None):
+        if messagebox.askyesno("Install official Firestorm", "Prepare Microsoft WebView2 if missing, then install the official Firestorm launcher in the managed prefix? Downloads are from Microsoft and Firestorm."):
+            start(lambda emit: manager.install(local, emit, silent=True))
     def local():
         path = filedialog.askopenfilename(filetypes=[("Windows installer", "*.exe")])
         if path:
-            start(lambda emit: manager.install(path, emit))
+            install_official(path)
     def select():
         path = filedialog.askopenfilename(initialdir=manager.prefix, filetypes=[("Windows launcher", "*.exe")])
         if path:
@@ -694,7 +713,7 @@ def gui(manager, smoke=False):
         else:
             root.destroy()
     for label, action in (
-        ("Install official launcher", lambda: start(lambda emit: manager.install(emit=emit))),
+        ("Install official launcher", install_official),
         ("Open official launcher", lambda: start(manager.launch)),
         ("Safe launch", lambda: start(manager.launch_safe)),
         ("Local installer", local), ("Select EXE", select)):
@@ -785,7 +804,10 @@ def main():
     update.add_argument("--preview", action="store_true")
     install = commands.add_parser("install")
     install.add_argument("--file", help="Official installer already downloaded")
-    install.add_argument("--passive", action="store_true", help="Experimental Tauri NSIS passive install with progress window.")
+    modes = install.add_mutually_exclusive_group()
+    modes.add_argument("--passive", action="store_true", help="Tauri NSIS passive install with progress window.")
+    modes.add_argument("--interactive", action="store_true", help="Show the official installer wizard.")
+    install.add_argument("--skip-webview", action="store_true", help="Diagnostic only: do not prepare WebView2.")
     commands.add_parser("launch")
     commands.add_parser("runners")
     scan = commands.add_parser("scan-games")
@@ -841,7 +863,8 @@ def main():
         elif args.command == "status":
             print(json.dumps(manager.status(), indent=2))
         elif args.command == "install":
-            manager.install(args.file, passive=args.passive)
+            manager.install(args.file, passive=args.passive, prepare=not args.skip_webview,
+                            silent=not (args.passive or args.interactive))
         elif args.command == "launch":
             manager.launch()
         elif args.command == "select":
