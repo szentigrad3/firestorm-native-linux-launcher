@@ -377,5 +377,56 @@ class Tests(unittest.TestCase):
         self.assertEqual(loaded.settings["webview"], "software")
         self.assertEqual(loaded.settings["proton"], "/custom/GE-Proton11-17")
 
+    def test_stop_idle_session_is_noop(self):
+        with patch("launcher.os.killpg") as kill:
+            self.assertFalse(self.manager.request_session_stop())
+            kill.assert_not_called()
+
+    def test_owned_session_stop_real_child(self):
+        import sys
+        import threading
+        import time
+        import subprocess
+        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                                 start_new_session=True)
+        errors = []
+        def run():
+            try:
+                with (self.manager.logdir / "session-test.log").open("w") as log:
+                    self.manager._run_interactive(
+                        [sys.executable, "-c", "import time; time.sleep(30)"],
+                        self.manager.environment(), self.manager.root, log)
+            except RuntimeError as exc:
+                errors.append(str(exc))
+        worker = threading.Thread(target=run)
+        worker.start()
+        try:
+            deadline = time.monotonic() + 5
+            while not self.manager.session_active() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(self.manager.session_active())
+            self.assertTrue(self.manager.request_session_stop())
+            worker.join(timeout=15)
+            self.assertFalse(worker.is_alive())
+            self.assertFalse(self.manager.session_active())
+            self.assertEqual(len(errors), 1)
+            self.assertIn("Managed session stopped", errors[0])
+            self.assertIsNone(other.poll())
+        finally:
+            self.manager.request_session_stop()
+            worker.join(timeout=15)
+            other.terminate()
+            other.wait(timeout=5)
+
+    def test_interactive_session_normal_exit(self):
+        import sys
+        with (self.manager.logdir / "normal-session.log").open("w") as log:
+            result = self.manager._run_interactive(
+                [sys.executable, "-c", "print('ok')"], self.manager.environment(),
+                self.manager.root, log)
+        self.assertEqual(result.returncode, 0)
+        self.assertFalse(self.manager.session_active())
+        self.assertIn("ok", (self.manager.logdir / "normal-session.log").read_text())
+
 if __name__ == "__main__":
     unittest.main()
