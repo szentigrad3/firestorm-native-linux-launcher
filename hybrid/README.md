@@ -181,3 +181,9 @@ python3 hybrid/setup_runtime.py start launch
 ```
 
 Use the installed copy of setup_runtime.py for packaged installations. The bootstrap does not supply host graphics drivers, Vulkan libraries, namespaces or other Linux runtime prerequisites. These still need distro support. The updater's exact file manifest now includes setup_runtime.py; no earlier preview package has been released publicly. The actual upstream zipapp is tested in the independent Managed UMU bootstrap workflow. Runtime probe inputs were left unchanged while the prepared launcher validation was running.
+
+### Consolidated installed runtime verification
+
+The corrected UMU zipapp bootstrap passed run 47823069858. The pinned production GE-Proton downloader and prepared launcher settled-window step passed in run 47821493908. The latter is not a content-rendering or login assertion.
+
+The independent Installed Firestorm runtime workflow builds the distribution package, runs its normal user-local installer, then exercises the installed setup_runtime.py install-umu, start install, start status and start launch commands in a disposable CI environment. It requires the actual managed UMU and Proton paths, detected WebView2 versions, an installed launcher and a settled visible window. It collects credential-free logs and screenshots for inspection. It does not enter credentials, trigger an account action, download the game, or prove self-update behavior. The existing diagnostic probe is retained for failure isolation. Host prerequisites are installed on the disposable runner, not on users' computers.
