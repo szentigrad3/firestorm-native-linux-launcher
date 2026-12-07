@@ -90,5 +90,11 @@ class RuntimeSetupTests(unittest.TestCase):
                  patch.object(runtime, "sandbox_status", return_value={"apparmor_userns_restricted": False, "namespace_probe": "passed"}):
                 self.assertIsNone(runtime.managed_umu_blocker(manager))
 
+    def test_runtime_command_global_options(self):
+        self.assertEqual(runtime.runtime_command(["--proton", "/path with spaces", "--webview", "software", "install"]), "install")
+        self.assertEqual(runtime.runtime_command(["--proton=/some/path", "open"]), "open")
+        self.assertEqual(runtime.runtime_command(["--webview", "software", "status"]), "status")
+        self.assertEqual(runtime.runtime_command([]), "gui")
+
 if __name__ == "__main__":
     unittest.main()
