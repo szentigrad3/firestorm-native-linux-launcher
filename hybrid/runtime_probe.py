@@ -10,7 +10,7 @@ import signal
 import subprocess
 import tempfile
 import time
-from launcher import Manager
+from launcher import Manager, WEBVIEW_INSTALLER_URL
 
 def run_bounded(command, env, log, seconds):
     with log.open("wb") as out:
@@ -49,6 +49,7 @@ def main():
     parser.add_argument("--runtime", choices=["wine", "umu"], default="umu")
     parser.add_argument("--proton", default="GE-Proton")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--prepare-webview", action="store_true", help="Install Microsoft offline x64 runtime before Firestorm.")
     args = parser.parse_args()
     if not os.environ.get("DISPLAY") or not shutil.which("xdotool"):
         parser.error("Run under a dedicated Xvfb display with xdotool installed.")
@@ -60,7 +61,8 @@ def main():
               "installer_exit": None, "launcher_detected": False,
               "visible_launcher_window": False, "authentication_tested": False,
               "self_update_tested": False, "game_tested": False,
-              "stage": "initialization", "webview_versions": [], "launch_exit": None}
+              "stage": "initialization", "webview_versions": [], "launch_exit": None,
+              "offline_webview_requested": args.prepare_webview, "offline_webview_exit": None}
     with tempfile.TemporaryDirectory(prefix="firestorm-probe-") as temp:
         manager = Manager(Path(temp))
         manager.settings["proton"] = args.proton
@@ -68,10 +70,22 @@ def main():
         if args.runtime == "wine":
             for key in ("GAMEID", "PROTONPATH", "PROTON_VERB"):
                 env.pop(key, None)
-            env["WINEDEBUG"] = "-all"
+            env["WINEDEBUG"] = "fixme-all"
         try:
             report["stage"] = "download"
             installer = manager.download(lambda msg: print(msg, flush=True))
+            if args.prepare_webview:
+                report["stage"] = "webview_download"
+                offline = manager.download_exe(WEBVIEW_INSTALLER_URL,
+                    "MicrosoftEdgeWebView2RuntimeInstallerX64.exe", lambda msg: print(msg, flush=True))
+                report["stage"] = "webview_install"
+                report["offline_webview_exit"] = run_bounded(
+                    [runner, str(offline), "/silent", "/install"], env,
+                    args.output / "webview-install.log", 420)
+                report["webview_versions"] = manager.webview_inventory()
+                if not report["webview_versions"]:
+                    report["stage"] = "webview_not_detected"
+                    return 1
             report["stage"] = "install"
             before = set(windows())
             report["installer_exit"] = run_bounded([runner, str(installer), "/S"],
@@ -81,6 +95,8 @@ def main():
             exe = manager.launcher()
             report["launcher_detected"] = exe is not None
             if exe is None:
+                report["stage"] = "installer_failed" if report["installer_exit"] else "launcher_not_detected"
+                report["remaining_windows"] = windows()
                 return 1
             if launcher_window(set(windows()) - before):
                 report["visible_launcher_window"] = True
