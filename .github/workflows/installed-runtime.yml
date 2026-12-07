@@ -2,7 +2,8 @@ name: Installed Firestorm runtime
 on:
   push:
     branches: [v2-official-launcher]
-    paths: ['hybrid/integration_runtime.py', '.github/workflows/installed-runtime.yml']
+    paths: ['hybrid/integration_runtime.py', 'hybrid/launcher.py', 'hybrid/setup_runtime.py', 'hybrid/install.sh', 'hybrid/build_package.py', 'hybrid/portable.py', '.github/workflows/installed-runtime.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
