@@ -50,7 +50,18 @@ jobs:
           cd "$RUNNER_TEMP"/firestorm-hybrid-*/
           sh install.sh
       - name: Exercise full installed compatibility chain
-        run: xvfb-run -a -s "-screen 0 1440x1000x24" python3 hybrid/integration_runtime.py --output installed-runtime --umu-source ${{ matrix.umu }}
+        run: |
+          set +e
+          xvfb-run -a -s "-screen 0 1440x1000x24" python3 hybrid/integration_runtime.py --output installed-runtime --umu-source ${{ matrix.umu }}
+          result=$?
+          set -e
+          if [ "$result" -eq 77 ] && [ "${{ matrix.umu }}" = managed ]; then
+            python3 -c 'import json; r=json.load(open("installed-runtime/result.json")); assert r["stage"] == "host_policy_blocked" and r["runtime_tested"] is False and r["host_policy_refusal_verified"] is True'
+            echo "::warning::Standalone UMU blocked by host security policy; safe refusal verified, launcher execution not tested."
+            echo "### Managed UMU: host policy blocked (safe refusal verified, launch not tested)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            exit "$result"
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
