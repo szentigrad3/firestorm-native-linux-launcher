@@ -1,0 +1,332 @@
+#!/usr/bin/env python3
+"""Firestorm Linux hybrid launcher - experimental compatibility frontend."""
+import argparse
+import contextlib
+import datetime
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import queue
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import urllib.parse
+import urllib.request
+import webbrowser
+
+VERSION = "2.0.0-alpha.1"
+DOWNLOAD_PAGE = "https://firestorm-servers.com/en/welcome/play"
+INSTALLER_URL = "https://firestorm-servers.com/download/launcher"
+MAX_INSTALLER = 512 * 1024 * 1024
+
+def data_root():
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "firestorm-hybrid"
+
+def check_pe(path):
+    with path.open("rb") as handle:
+        header = handle.read(64)
+        if len(header) != 64 or header[:2] != b"MZ":
+            raise ValueError("Not a Windows executable; download the installer from Firestorm.")
+        offset = int.from_bytes(header[60:64], "little")
+        if offset < 64 or offset > 16 * 1024 * 1024:
+            raise ValueError("Invalid executable header.")
+        handle.seek(offset)
+        if handle.read(4) != b"PE\0\0":
+            raise ValueError("Invalid Windows PE signature.")
+
+class HTTPSOnly(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme.lower() != "https":
+            raise ValueError("Refusing non-HTTPS installer redirect.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+class Manager:
+    def __init__(self, root=None):
+        self.root = Path(root or data_root()).expanduser().resolve()
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.prefix = self.root / "prefix"
+        self.config = self.root / "settings.json"
+        self.logdir = self.root / "logs"
+        self.logdir.mkdir(mode=0o700, exist_ok=True)
+        self.settings = {"proton": "GE-Proton", "launcher": ""}
+        if self.config.exists():
+            loaded = json.loads(self.config.read_text())
+            if not isinstance(loaded, dict):
+                raise ValueError("Invalid settings file.")
+            for key in self.settings:
+                if key in loaded:
+                    if not isinstance(loaded[key], str):
+                        raise ValueError("Invalid settings value: " + key)
+                    self.settings[key] = loaded[key]
+
+    @contextlib.contextmanager
+    def locked(self):
+        with (self.root / "session.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise RuntimeError("Another managed Firestorm session is running.") from exc
+            yield
+
+    def save(self):
+        fd, tmp = tempfile.mkstemp(dir=self.root)
+        try:
+            with os.fdopen(fd, "w") as handle:
+                json.dump(self.settings, handle, indent=2)
+            os.replace(tmp, self.config)
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+
+    def runner(self):
+        path = shutil.which("umu-run")
+        if not path:
+            raise RuntimeError("umu-run is missing. Install umu-launcher using your distribution package manager.")
+        return path
+
+    def environment(self):
+        env = dict(os.environ)
+        for key in ("WINEPREFIX", "WINEARCH", "WINEDLLOVERRIDES", "WINELOADER",
+                    "WINESERVER", "STEAM_COMPAT_DATA_PATH", "STEAM_COMPAT_CLIENT_INSTALL_PATH",
+                    "PROTONPATH", "PROTON_VERB", "GAMEID", "STORE", "UMU_NO_PROTON",
+                    "LD_PRELOAD", "LD_LIBRARY_PATH"):
+            env.pop(key, None)
+        env.update(WINEPREFIX=str(self.prefix), GAMEID="umu-default",
+                   PROTON_VERB="waitforexitandrun")
+        if self.settings["proton"].strip():
+            env["PROTONPATH"] = os.path.expanduser(self.settings["proton"].strip())
+        return env
+
+    def launcher(self):
+        drive = self.prefix / "drive_c"
+        if self.settings["launcher"]:
+            candidate = Path(self.settings["launcher"]).expanduser().resolve()
+            if candidate.is_relative_to(drive.resolve()) and candidate.is_file():
+                return candidate
+        for folder in ("Program Files (x86)", "Program Files"):
+            candidate = drive / folder / "Firestorm Launcher" / "FirestormLauncher.exe"
+            if candidate.is_file():
+                return candidate
+        return None
+
+    def select_launcher(self, path):
+        candidate = Path(path).expanduser().resolve()
+        if not candidate.is_relative_to((self.prefix / "drive_c").resolve()):
+            raise ValueError("Select the installed launcher inside the managed prefix.")
+        check_pe(candidate)
+        self.settings["launcher"] = str(candidate)
+        self.save()
+
+    def download(self, emit=print):
+        target = self.root / "FirestormLauncherSetup.exe"
+        opener = urllib.request.build_opener(HTTPSOnly())
+        req = urllib.request.Request(INSTALLER_URL, headers={"User-Agent": "FirestormHybrid/" + VERSION})
+        fd, name = tempfile.mkstemp(prefix="installer-", suffix=".part", dir=self.root)
+        partial = Path(name)
+        digest = hashlib.sha256()
+        try:
+            with os.fdopen(fd, "wb") as out, opener.open(req, timeout=60) as response:
+                if urllib.parse.urlsplit(response.geturl()).scheme.lower() != "https":
+                    raise ValueError("Insecure installer URL.")
+                total = 0
+                emit("Downloading official installer...")
+                while True:
+                    chunk = response.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > MAX_INSTALLER:
+                        raise ValueError("Installer exceeded size limit.")
+                    out.write(chunk)
+                    digest.update(chunk)
+                length = response.headers.get("Content-Length")
+                if length is not None and total != int(length):
+                    raise ValueError("Incomplete installer download.")
+            check_pe(partial)
+            os.replace(partial, target)
+            emit("Installer SHA-256 (record only, not publisher verification): " + digest.hexdigest())
+            return target
+        finally:
+            partial.unlink(missing_ok=True)
+
+    def run(self, executable, emit=print):
+        executable = Path(executable).expanduser().resolve()
+        check_pe(executable)
+        runner = self.runner()
+        self.prefix.mkdir(mode=0o700, exist_ok=True)
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        log = self.logdir / (stamp + ".log")
+        emit("Starting " + executable.name + "; log: " + str(log))
+        with log.open("x", encoding="utf-8") as handle:
+            os.chmod(log, 0o600)
+            result = subprocess.run([runner, str(executable)], env=self.environment(),
+                                    cwd=executable.parent, stdout=handle,
+                                    stderr=subprocess.STDOUT, check=False)
+        if result.returncode:
+            raise RuntimeError(f"UMU exited with {result.returncode}. Review {log}")
+        emit("UMU session finished. Log: " + str(log))
+
+    def install(self, local=None, emit=print):
+        with self.locked():
+            self.runner()
+            installer = Path(local) if local else self.download(emit)
+            self.run(installer, emit)
+            if self.launcher():
+                emit("Official launcher detected.")
+            else:
+                emit("No launcher detected at the expected path. Select the installed EXE manually.")
+
+    def launch(self, emit=print):
+        with self.locked():
+            exe = self.launcher()
+            if exe is None:
+                raise RuntimeError("Install or select the official launcher first.")
+            self.run(exe, emit)
+
+    def status(self):
+        return {"version": VERSION, "prefix": str(self.prefix),
+                "umu": shutil.which("umu-run"), "proton": self.settings["proton"] or "UMU default",
+                "launcher": str(self.launcher() or ""), "logs": str(self.logdir),
+                "session": os.environ.get("XDG_SESSION_TYPE", "unknown"),
+                "free_gib": round(shutil.disk_usage(self.root).free / 1024**3, 1)}
+
+def gui(manager):
+    import tkinter as tk
+    from tkinter import ttk, filedialog, messagebox
+    root = tk.Tk()
+    root.title("Firestorm Linux | Hybrid " + VERSION)
+    root.minsize(680, 430)
+    frame = ttk.Frame(root, padding=20)
+    frame.pack(fill="both", expand=True)
+    ttk.Label(frame, text="Firestorm Linux", font=("TkDefaultFont", 22, "bold")).pack(anchor="w")
+    ttk.Label(frame, text="Official Windows launcher • Managed Proton • Experimental").pack(anchor="w", pady=(0, 14))
+    status = tk.StringVar()
+    ttk.Label(frame, textvariable=status, wraplength=620).pack(anchor="w")
+    settings = ttk.Frame(frame)
+    settings.pack(fill="x", pady=12)
+    ttk.Label(settings, text="Proton version or path").pack(side="left")
+    proton = tk.StringVar(value=manager.settings["proton"])
+    ttk.Entry(settings, textvariable=proton).pack(side="left", fill="x", expand=True, padx=8)
+    actions = ttk.Frame(frame)
+    actions.pack(fill="x")
+    output = tk.Text(frame, height=9, wrap="word", state="disabled")
+    output.pack(fill="both", expand=True, pady=12)
+    events = queue.Queue()
+    busy = False
+    buttons = []
+    def refresh():
+        info = manager.status()
+        status.set("UMU: " + (info["umu"] or "not installed") + "\nLauncher: " +
+                   (info["launcher"] or "not installed") + "\nFree disk: " +
+                   str(info["free_gib"]) + " GiB")
+    def append(message):
+        output.configure(state="normal")
+        output.insert("end", message + "\n")
+        output.see("end")
+        output.configure(state="disabled")
+    def start(action):
+        nonlocal busy
+        if busy:
+            return
+        manager.settings["proton"] = proton.get().strip()
+        try:
+            manager.save()
+        except OSError as exc:
+            messagebox.showerror("Settings error", str(exc))
+            return
+        busy = True
+        for button in buttons:
+            button.configure(state="disabled")
+        def work():
+            try:
+                action(lambda msg: events.put(("message", msg)))
+            except Exception as exc:
+                events.put(("message", "Error: " + str(exc)))
+            finally:
+                events.put(("done", ""))
+        threading.Thread(target=work, daemon=False).start()
+    def local():
+        path = filedialog.askopenfilename(filetypes=[("Windows installer", "*.exe")])
+        if path:
+            start(lambda emit: manager.install(path, emit))
+    def select():
+        path = filedialog.askopenfilename(initialdir=manager.prefix, filetypes=[("Windows launcher", "*.exe")])
+        if path:
+            try:
+                manager.select_launcher(path)
+                refresh()
+            except (OSError, ValueError) as exc:
+                messagebox.showerror("Launcher selection", str(exc))
+    def poll():
+        nonlocal busy
+        try:
+            while True:
+                kind, message = events.get_nowait()
+                if kind == "message":
+                    append(message)
+                else:
+                    busy = False
+                    for button in buttons:
+                        button.configure(state="normal")
+                    refresh()
+        except queue.Empty:
+            pass
+        root.after(150, poll)
+    def close():
+        if busy:
+            messagebox.showinfo("Session active", "Close the official launcher or installer first.")
+        else:
+            root.destroy()
+    for label, action in (
+        ("Install official launcher", lambda: start(lambda emit: manager.install(emit=emit))),
+        ("Open official launcher", lambda: start(manager.launch)),
+        ("Local installer", local), ("Select EXE", select)):
+        button = ttk.Button(actions, text=label, command=action)
+        button.pack(side="left", padx=(0, 4))
+        buttons.append(button)
+    footer = ttk.Frame(frame)
+    footer.pack(fill="x")
+    ttk.Button(footer, text="Official download page", command=lambda: webbrowser.open(DOWNLOAD_PAGE)).pack(side="left")
+    ttk.Button(footer, text="Diagnostics", command=lambda: append(json.dumps(manager.status(), indent=2))).pack(side="left", padx=6)
+    root.protocol("WM_DELETE_WINDOW", close)
+    refresh()
+    poll()
+    root.mainloop()
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--proton", help="GE-Proton, version name, or absolute Proton path")
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser("gui")
+    commands.add_parser("status")
+    install = commands.add_parser("install")
+    install.add_argument("--file", help="Official installer already downloaded")
+    commands.add_parser("launch")
+    select = commands.add_parser("select")
+    select.add_argument("path")
+    args = parser.parse_args()
+    try:
+        manager = Manager()
+        if args.proton is not None:
+            manager.settings["proton"] = args.proton
+            manager.save()
+        if args.command == "status":
+            print(json.dumps(manager.status(), indent=2))
+        elif args.command == "install":
+            manager.install(args.file)
+        elif args.command == "launch":
+            manager.launch()
+        elif args.command == "select":
+            manager.select_launcher(args.path)
+        else:
+            gui(manager)
+    except Exception as exc:
+        print("Firestorm: " + str(exc), file=sys.stderr)
+        return 1
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())
