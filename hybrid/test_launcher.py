@@ -1,4 +1,6 @@
 import tempfile
+import io
+import tarfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -266,7 +268,45 @@ class Tests(unittest.TestCase):
              patch.object(self.manager, "_prepare_webview_locked", side_effect=RuntimeError("failed")), \
              patch.object(self.manager, "download") as download:
             with self.assertRaises(RuntimeError):
-                self.manager.install(emit=lambda _: None)
+                self.manager.install(emit=lambda _: None, acquire=False)
             download.assert_not_called()
+    def test_extract_verified_runner_shape(self):
+        from launcher import GE_ARCHIVE_ROOT, extract_proton
+        archive = self.manager.root / "runner.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            entry = tarfile.TarInfo(GE_ARCHIVE_ROOT + "/proton")
+            data = b"#!/bin/sh\n"
+            entry.size = len(data)
+            entry.mode = 0o755
+            tar.addfile(entry, io.BytesIO(data))
+        stage = self.manager.root / "stage"
+        stage.mkdir()
+        self.assertTrue((extract_proton(archive, stage) / "proton").is_file())
+    def test_reject_archive_traversal(self):
+        from launcher import GE_ARCHIVE_ROOT, extract_proton
+        archive = self.manager.root / "runner.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            entry = tarfile.TarInfo(GE_ARCHIVE_ROOT + "/../../escape")
+            tar.addfile(entry)
+        stage = self.manager.root / "stage"
+        stage.mkdir()
+        with self.assertRaises(ValueError):
+            extract_proton(archive, stage)
+    def test_reject_archive_external_symlink(self):
+        from launcher import GE_ARCHIVE_ROOT, extract_proton
+        archive = self.manager.root / "runner.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            entry = tarfile.TarInfo(GE_ARCHIVE_ROOT + "/escape")
+            entry.type = tarfile.SYMTYPE
+            entry.linkname = "/etc/passwd"
+            tar.addfile(entry)
+        stage = self.manager.root / "stage"
+        stage.mkdir()
+        with self.assertRaises(tarfile.FilterError):
+            extract_proton(archive, stage)
+    def test_acquire_reuses_runner(self):
+        with patch.object(self.manager, "recommended_runner", return_value="/tools/GE-Proton11-17"):
+            self.assertEqual(self.manager.acquire_recommended(lambda _: None), "/tools/GE-Proton11-17")
+        self.assertEqual(self.manager.settings["proton"], "/tools/GE-Proton11-17")
 if __name__ == "__main__":
     unittest.main()
