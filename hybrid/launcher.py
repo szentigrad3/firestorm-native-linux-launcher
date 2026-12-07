@@ -12,6 +12,7 @@ from pathlib import Path
 import queue
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -21,7 +22,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = "2.0.0-alpha.13"
+VERSION = "2.0.0-alpha.14"
 RECOMMENDED_GE = "GE-Proton11-17"
 GE_ARCHIVE_ROOT = RECOMMENDED_GE + "-x86_64"
 GE_ARCHIVE_URL = "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-17/GE-Proton11-17-x86_64.tar.gz"
@@ -167,6 +168,10 @@ class Manager:
     def __init__(self, root=None):
         self.root = Path(root or data_root()).expanduser().resolve()
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._session_guard = threading.Lock()
+        self._session_process = None
+        self._stop_requested = threading.Event()
+        self.interactive_sessions = False
         self.prefix = self.root / "prefix"
         self.config = self.root / "settings.json"
         self.logdir = self.root / "logs"
@@ -529,6 +534,56 @@ class Manager:
         self.prefix.mkdir(mode=0o700, exist_ok=True)
         self.run_command([str(executable)], executable.parent, emit, performance=performance)
 
+    def session_active(self):
+        with self._session_guard:
+            return self._session_process is not None and self._session_process.poll() is None
+
+    def request_session_stop(self):
+        """Signal only the live child group created by this Manager instance."""
+        with self._session_guard:
+            proc = self._session_process
+            if proc is None or proc.poll() is not None:
+                return False
+            self._stop_requested.set()
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            return True
+
+    def _run_interactive(self, command, env, cwd, handle):
+        # A dedicated process group never includes the desktop or other games.
+        # Keep the session lock held until the owned UMU process has exited.
+        with self._session_guard:
+            self._stop_requested.clear()
+            proc = subprocess.Popen(command, env=env, cwd=cwd, stdout=handle,
+                                    stderr=subprocess.STDOUT, start_new_session=True)
+            self._session_process = proc
+        try:
+            while True:
+                try:
+                    code = proc.wait(timeout=0.5)
+                    break
+                except subprocess.TimeoutExpired:
+                    if self._stop_requested.is_set():
+                        try:
+                            code = proc.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            with self._session_guard:
+                                if proc.poll() is None:
+                                    try:
+                                        os.killpg(proc.pid, signal.SIGKILL)
+                                    except ProcessLookupError:
+                                        pass
+                            code = proc.wait()
+                        break
+            if self._stop_requested.is_set():
+                raise RuntimeError("Managed session stopped. Check the official launcher before resuming interrupted updates.")
+            return subprocess.CompletedProcess(command, code)
+        finally:
+            with self._session_guard:
+                self._session_process = None
+
     def run_command(self, arguments, cwd, emit=print, performance=False):
         runner = self.runner()
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
@@ -551,9 +606,12 @@ class Manager:
                         raise RuntimeError("Gamescope selected but not installed.")
                     width, height = self.resolution()
                     command = [tool, "-w", str(width), "-h", str(height), "--", *command]
-            result = subprocess.run(command, env=env,
-                                    cwd=cwd, stdout=handle,
-                                    stderr=subprocess.STDOUT, check=False)
+            if self.interactive_sessions:
+                result = self._run_interactive(command, env, cwd, handle)
+            else:
+                result = subprocess.run(command, env=env,
+                                        cwd=cwd, stdout=handle,
+                                        stderr=subprocess.STDOUT, check=False)
         if result.returncode:
             with log.open("rb") as handle:
                 handle.seek(max(0, log.stat().st_size - 65536))
@@ -764,6 +822,7 @@ def gui(manager, smoke=False):
     scrollbar.pack(side="right", fill="y")
     output.pack(side="left", fill="both", expand=True)
     events = queue.Queue()
+    manager.interactive_sessions = True
     busy = False
     buttons = []
     def refresh():
@@ -841,10 +900,19 @@ def gui(manager, smoke=False):
                     refresh()
         except queue.Empty:
             pass
+        stop_button.configure(state="normal" if busy and manager.session_active() and not manager._stop_requested.is_set() else "disabled")
         root.after(150, poll)
+    def stop_session():
+        if manager.session_active() and messagebox.askyesno("Stop Firestorm session", "Stop only this wrapper’s active UMU session? This may interrupt a game or update. Close normally whenever possible."):
+            if manager.request_session_stop():
+                append("Stop requested for the managed session only.")
+                stop_button.configure(state="disabled")
     def close():
         if busy:
-            messagebox.showinfo("Session active", "Close the official launcher or installer first.")
+            if manager.session_active():
+                stop_session()
+            else:
+                messagebox.showinfo("Setup active", "A setup or file operation is running. The session stop control becomes available when UMU starts.")
         else:
             root.destroy()
     for label, action in (
@@ -863,6 +931,8 @@ def gui(manager, smoke=False):
     x11 = ttk.Button(recovery, text="X11 recovery", command=lambda: start(lambda emit: manager.launch_safe(emit, profile="x11")))
     x11.pack(side="left", padx=4)
     buttons.append(x11)
+    stop_button = ttk.Button(recovery, text="Stop active session", command=stop_session, state="disabled")
+    stop_button.pack(side="left", padx=4)
     footer = ttk.Frame(frame)
     footer.pack(fill="x")
     ttk.Button(footer, text="Official download page", command=lambda: webbrowser.open(DOWNLOAD_PAGE)).pack(side="left")
