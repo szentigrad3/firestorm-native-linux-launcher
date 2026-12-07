@@ -19,7 +19,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = "2.0.0-alpha.3"
+VERSION = "2.0.0-alpha.4"
 DOWNLOAD_PAGE = "https://firestorm-servers.com/en/welcome/play"
 INSTALLER_URL = "https://app-cdn.firestorm-servers.com/launcher-tauri/Firestorm%20Launcher%20Setup.exe"
 LAUNCHER_NAMES = {"firestormlauncher.exe", "firestorm launcher.exe", "firestorm-launcher.exe"}
@@ -62,6 +62,40 @@ def desktop_arg(value):
     return ('"' + value + '"').replace("\\", "\\\\")
 
 
+def gpu_inventory(root=Path("/sys/class/drm")):
+    vendors = {"0x1002": "AMD", "0x10de": "NVIDIA", "0x8086": "Intel"}
+    results = []
+    for card in sorted(root.glob("card*")):
+        if not card.name[4:].isdigit():
+            continue
+        try:
+            vendor = (card / "device/vendor").read_text().strip().lower()
+            device = (card / "device/device").read_text().strip()
+            driver = card / "device/driver"
+            results.append({"card": card.name, "vendor": vendors.get(vendor, vendor),
+                            "device": device, "driver": driver.resolve().name if driver.exists() else ""})
+        except OSError:
+            continue
+    return results
+
+def distro_id(path=Path("/etc/os-release")):
+    try:
+        for line in path.read_text().splitlines():
+            if line.startswith("ID="):
+                return line[3:].strip().strip('"').lower()
+    except OSError:
+        pass
+    return "unknown"
+
+def dependency_guidance(distro):
+    if distro in {"arch", "cachyos", "endeavouros", "manjaro"}:
+        return "Arch family: check python, tk, umu-launcher, gamemode, mangohud, gamescope and vulkan-tools in your package manager. Avoid partial upgrades."
+    if distro in {"fedora", "nobara", "bazzite"}:
+        return "Fedora family: check python3, python3-tkinter, umu-launcher, gamemode and vulkan-tools. Immutable systems may need a different installation method."
+    if distro in {"ubuntu", "debian", "linuxmint", "pop"}:
+        return "Debian family: check python3, python3-tk, gamemode and vulkan-tools. Install UMU using its upstream distribution instructions if unavailable."
+    return "Install Python 3.10+, Tkinter and umu-run using your distribution or upstream instructions."
+
 class HTTPSOnly(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if urllib.parse.urlsplit(newurl).scheme.lower() != "https":
@@ -76,7 +110,7 @@ class Manager:
         self.config = self.root / "settings.json"
         self.logdir = self.root / "logs"
         self.logdir.mkdir(mode=0o700, exist_ok=True)
-        self.settings = {"proton": "GE-Proton", "launcher": "", "webview": "default", "gamemode": "off"}
+        self.settings = {"proton": "GE-Proton", "launcher": "", "webview": "default", "gamemode": "off", "mangohud": "off", "gamescope": "off", "resolution": "1920x1080"}
         if self.config.exists():
             loaded = json.loads(self.config.read_text())
             if not isinstance(loaded, dict):
@@ -111,7 +145,7 @@ class Manager:
             raise RuntimeError("umu-run is missing. Install umu-launcher using your distribution package manager.")
         return path
 
-    def environment(self):
+    def environment(self, performance=True):
         env = dict(os.environ)
         for key in ("WINEPREFIX", "WINEARCH", "WINEDLLOVERRIDES", "WINELOADER",
                     "WINESERVER", "STEAM_COMPAT_DATA_PATH", "STEAM_COMPAT_CLIENT_INSTALL_PATH",
@@ -131,10 +165,10 @@ class Manager:
             env["UMU_LOG"] = "debug"
             env["PROTON_LOG"] = "1"
             env["PROTON_LOG_DIR"] = str(self.logdir)
-        if self.settings["gamemode"] == "on":
-            # Applies to the managed session, not just the game.
-            if not shutil.which("gamemoderun"):
-                raise RuntimeError("GameMode selected but gamemoderun is not installed.")
+        if performance and self.settings["mangohud"] == "on":
+            env["MANGOHUD"] = "1"
+        else:
+            env.pop("MANGOHUD", None)
         return env
 
     def discover_games(self, roots=None):
@@ -300,23 +334,34 @@ class Manager:
             self.prefix.mkdir(mode=0o700, exist_ok=True)
             self.run_command(["winetricks", component], self.root, emit)
 
-    def run(self, executable, emit=print):
+    def run(self, executable, emit=print, performance=True):
         executable = Path(executable).expanduser().resolve()
         check_pe(executable)
         self.prefix.mkdir(mode=0o700, exist_ok=True)
-        self.run_command([str(executable)], executable.parent, emit)
+        self.run_command([str(executable)], executable.parent, emit, performance=performance)
 
-    def run_command(self, arguments, cwd, emit=print):
+    def run_command(self, arguments, cwd, emit=print, performance=False):
         runner = self.runner()
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         log = self.logdir / (stamp + ".log")
         emit("Starting " + Path(arguments[0]).name + "; log: " + str(log))
         with log.open("x", encoding="utf-8") as handle:
             os.chmod(log, 0o600)
-            env = self.environment()
+            env = self.environment(performance)
             command = [runner, *arguments]
-            if self.settings["gamemode"] == "on":
-                command.insert(0, shutil.which("gamemoderun"))
+            if performance:
+                for setting, executable in (("gamemode", "gamemoderun"), ("mangohud", "mangohud")):
+                    if self.settings[setting] == "on":
+                        tool = shutil.which(executable)
+                        if not tool:
+                            raise RuntimeError(executable + " selected but not installed.")
+                        command.insert(0, tool)
+                if self.settings["gamescope"] == "on":
+                    tool = shutil.which("gamescope")
+                    if not tool:
+                        raise RuntimeError("Gamescope selected but not installed.")
+                    width, height = self.resolution()
+                    command = [tool, "-w", str(width), "-h", str(height), "--", *command]
             result = subprocess.run(command, env=env,
                                     cwd=cwd, stdout=handle,
                                     stderr=subprocess.STDOUT, check=False)
@@ -328,7 +373,7 @@ class Manager:
         with self.locked():
             self.runner()
             installer = Path(local) if local else self.download(emit)
-            self.run(installer, emit)
+            self.run(installer, emit, performance=False)
             if self.launcher():
                 emit("Official launcher detected.")
             else:
@@ -341,6 +386,31 @@ class Manager:
                 raise RuntimeError("Install or select the official launcher first.")
             self.run(exe, emit)
 
+    def resolution(self):
+        try:
+            width, height = (int(x) for x in self.settings["resolution"].lower().split("x"))
+        except (ValueError, TypeError):
+            raise ValueError("Resolution must be WIDTHxHEIGHT.")
+        if not (640 <= width <= 7680 and 480 <= height <= 4320):
+            raise ValueError("Resolution is outside the supported range.")
+        return width, height
+
+    def doctor(self):
+        info = self.status()
+        checks = []
+        for tool, required in (("umu", True), ("winetricks", False), ("vulkaninfo", False),
+                               ("gamemode", False), ("mangohud", False), ("gamescope", False)):
+            checks.append({"tool": tool, "available": bool(info[tool]), "required": required})
+        try:
+            import tkinter
+            tk = True
+        except ImportError:
+            tk = False
+        checks.append({"tool": "tkinter", "available": tk, "required": False})
+        return {"system": info, "checks": checks, "guidance": dependency_guidance(info["distro"]),
+                "umu_instructions": "https://github.com/Open-Wine-Components/umu-launcher",
+                "note": "Tool presence is not proof of Vulkan or Windows launcher compatibility."}
+
     def status(self):
         return {"version": VERSION, "prefix": str(self.prefix),
                 "umu": shutil.which("umu-run"), "proton": self.settings["proton"] or "UMU default",
@@ -350,6 +420,8 @@ class Manager:
                 "winetricks": shutil.which("winetricks"),
                 "gamemode": shutil.which("gamemoderun"), "gamemode_profile": self.settings["gamemode"],
                 "architecture": platform.machine(), "kernel": platform.release(),
+                "distro": distro_id(), "gpus": gpu_inventory(),
+                "mangohud_profile": self.settings["mangohud"], "gamescope_profile": self.settings["gamescope"],
                 "vulkaninfo": shutil.which("vulkaninfo"), "mangohud": shutil.which("mangohud"),
                 "gamescope": shutil.which("gamescope"),
                 "free_gib": round(shutil.disk_usage(self.root).free / 1024**3, 1)}
@@ -378,6 +450,14 @@ def gui(manager):
     ttk.Combobox(profiles, textvariable=webview, values=["default", "software", "debug"], state="readonly", width=14).pack(side="left", padx=8)
     gamemode = tk.BooleanVar(value=manager.settings["gamemode"] == "on")
     ttk.Checkbutton(profiles, text="GameMode", variable=gamemode).pack(side="left", padx=8)
+    performance = ttk.Frame(frame)
+    performance.pack(fill="x", pady=4)
+    mango = tk.BooleanVar(value=manager.settings["mangohud"] == "on")
+    scope = tk.BooleanVar(value=manager.settings["gamescope"] == "on")
+    resolution = tk.StringVar(value=manager.settings["resolution"])
+    ttk.Checkbutton(performance, text="MangoHud", variable=mango).pack(side="left")
+    ttk.Checkbutton(performance, text="Gamescope (whole session)", variable=scope).pack(side="left", padx=8)
+    ttk.Combobox(performance, textvariable=resolution, values=["1920x1080", "2560x1440", "3840x2160"], width=12).pack(side="left")
     actions = ttk.Frame(frame)
     actions.pack(fill="x")
     output = tk.Text(frame, height=9, wrap="word", state="disabled")
@@ -402,6 +482,9 @@ def gui(manager):
         manager.settings["proton"] = proton.get().strip()
         manager.settings["webview"] = webview.get()
         manager.settings["gamemode"] = "on" if gamemode.get() else "off"
+        manager.settings["mangohud"] = "on" if mango.get() else "off"
+        manager.settings["gamescope"] = "on" if scope.get() else "off"
+        manager.settings["resolution"] = resolution.get().strip()
         try:
             manager.save()
         except OSError as exc:
@@ -460,7 +543,7 @@ def gui(manager):
     footer = ttk.Frame(frame)
     footer.pack(fill="x")
     ttk.Button(footer, text="Official download page", command=lambda: webbrowser.open(DOWNLOAD_PAGE)).pack(side="left")
-    ttk.Button(footer, text="Diagnostics", command=lambda: append(json.dumps(manager.status(), indent=2))).pack(side="left", padx=6)
+    ttk.Button(footer, text="Diagnostics", command=lambda: append(json.dumps(manager.doctor(), indent=2))).pack(side="left", padx=6)
     repair = ttk.Button(footer, text="Repair WebView2", command=lambda: (
         start(lambda emit: manager.repair_component("webview2", emit))
         if messagebox.askyesno("Repair WebView2", "Run Winetricks WebView2 installation in the managed prefix? This changes the prefix and may not work with every Proton version.") else None))
@@ -497,9 +580,13 @@ def main():
     parser.add_argument("--proton", help="GE-Proton, version name, or absolute Proton path")
     parser.add_argument("--webview", choices=["default", "software", "debug"])
     parser.add_argument("--gamemode", choices=["on", "off"])
+    parser.add_argument("--mangohud", choices=["on", "off"])
+    parser.add_argument("--gamescope", choices=["on", "off"])
+    parser.add_argument("--resolution")
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("gui")
     commands.add_parser("status")
+    commands.add_parser("doctor")
     install = commands.add_parser("install")
     install.add_argument("--file", help="Official installer already downloaded")
     commands.add_parser("launch")
@@ -525,7 +612,16 @@ def main():
         if args.gamemode is not None:
             manager.settings["gamemode"] = args.gamemode
             manager.save()
-        if args.command == "scan-games":
+        for key in ("mangohud", "gamescope", "resolution"):
+            value = getattr(args, key)
+            if value is not None:
+                manager.settings[key] = value
+                if key == "resolution":
+                    manager.resolution()
+                manager.save()
+        if args.command == "doctor":
+            print(json.dumps(manager.doctor(), indent=2))
+        elif args.command == "scan-games":
             print(json.dumps(manager.discover_games(args.roots or None), indent=2))
         elif args.command == "link-game":
             print("Locate existing game in the official launcher at " + manager.link_game(args.path))
