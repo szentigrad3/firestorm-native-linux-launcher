@@ -49,5 +49,24 @@ class RuntimeSetupTests(unittest.TestCase):
             self.assertEqual(runtime.runtime_env(manager)["PATH"].split(os.pathsep),
                              ["/usr/bin", "/bin", str(runtime.managed_bin(manager))])
 
+    def test_namespace_failure_diagnostic(self):
+        from subprocess import CompletedProcess
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = Manager(Path(tmp))
+            with patch.object(runtime.shutil, "which", return_value="/usr/bin/bwrap"), \
+                 patch.object(runtime.subprocess, "run", return_value=CompletedProcess([], 1, "", "setting up uid map: Permission denied")) as run:
+                report = runtime.sandbox_status(manager)
+                self.assertEqual(report["namespace_probe"], "failed")
+                self.assertIn("Permission denied", runtime.sandbox_guidance(report))
+                self.assertIn("distribution's UMU package", runtime.sandbox_guidance(report))
+                self.assertEqual(run.call_args.args[0], ["/usr/bin/bwrap", "--ro-bind", "/", "/", "--unshare-user", "/bin/true"])
+    def test_namespace_success_diagnostic(self):
+        from subprocess import CompletedProcess
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = Manager(Path(tmp))
+            with patch.object(runtime.shutil, "which", return_value="/usr/bin/bwrap"), \
+                 patch.object(runtime.subprocess, "run", return_value=CompletedProcess([], 0, "", "")):
+                self.assertEqual(runtime.sandbox_status(manager)["namespace_probe"], "passed")
+
 if __name__ == "__main__":
     unittest.main()
