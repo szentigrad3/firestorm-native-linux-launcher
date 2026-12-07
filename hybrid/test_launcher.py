@@ -456,5 +456,29 @@ class Tests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "full Firestorm"):
                 self.manager.steam_entry()
 
+    def test_quick_launch_success_never_opens_settings(self):
+        from launcher import quick_launch
+        with patch.object(self.manager, "launcher", return_value=Path("/installed.exe")), \
+             patch.object(self.manager, "launch") as launch, patch("launcher.gui") as ui:
+            quick_launch(self.manager, settings_ui=ui)
+            launch.assert_called_once()
+            ui.assert_not_called()
+
+    def test_quick_launch_first_run_is_explicit(self):
+        from launcher import quick_launch
+        with patch.object(self.manager, "launcher", return_value=None), \
+             patch.object(self.manager, "launch") as launch, patch("launcher.gui") as ui:
+            quick_launch(self.manager, settings_ui=ui)
+            launch.assert_not_called()
+            ui.assert_called_once_with(self.manager, first_run=True)
+
+    def test_quick_launch_failure_opens_recovery(self):
+        from launcher import quick_launch
+        with patch.object(self.manager, "launcher", return_value=Path("/installed.exe")), \
+             patch.object(self.manager, "launch", side_effect=RuntimeError("test failure")), \
+             patch("launcher.gui") as ui:
+            quick_launch(self.manager, emit=lambda _: None, settings_ui=ui)
+            ui.assert_called_once_with(self.manager, initial_message="Launch failed: test failure")
+
 if __name__ == "__main__":
     unittest.main()
