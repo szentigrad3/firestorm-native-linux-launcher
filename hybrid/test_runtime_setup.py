@@ -1,0 +1,53 @@
+import hashlib
+import io
+import os
+from pathlib import Path
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+from launcher import Manager
+import setup_runtime as runtime
+
+class RuntimeSetupTests(unittest.TestCase):
+    def archive(self, symlink=False):
+        app = io.BytesIO()
+        with zipfile.ZipFile(app, "w") as z:
+            z.writestr("__main__.py", "print('test')")
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w") as tar:
+            entry = tarfile.TarInfo("umu/umu-run")
+            if symlink:
+                entry.type = tarfile.SYMTYPE
+                entry.linkname = "/etc/passwd"
+                tar.addfile(entry)
+            else:
+                entry.size = len(app.getvalue())
+                tar.addfile(entry, io.BytesIO(app.getvalue()))
+        return out.getvalue(), app.getvalue()
+
+    def test_extract_only_pinned_payload(self):
+        archive, expected = self.archive()
+        with patch.object(runtime, "SIZE", len(archive)), patch.object(runtime, "SHA256", hashlib.sha256(archive).hexdigest()):
+            self.assertEqual(runtime.read_zipapp(archive), expected)
+
+    def test_reject_bad_hash(self):
+        with self.assertRaises(ValueError):
+            runtime.read_zipapp(b"wrong")
+
+    def test_reject_nonregular_payload(self):
+        archive, _ = self.archive(symlink=True)
+        with patch.object(runtime, "SIZE", len(archive)), patch.object(runtime, "SHA256", hashlib.sha256(archive).hexdigest()):
+            with self.assertRaises(ValueError):
+                runtime.read_zipapp(archive)
+
+    def test_system_path_preferred(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}):
+            manager = Manager(Path(tmp))
+            self.assertEqual(runtime.runtime_env(manager)["PATH"].split(os.pathsep),
+                             ["/usr/bin", "/bin", str(runtime.managed_bin(manager))])
+
+if __name__ == "__main__":
+    unittest.main()
