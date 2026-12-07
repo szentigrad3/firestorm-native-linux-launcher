@@ -23,7 +23,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = "2.0.0-rc.1"
+VERSION = "2.0.0-rc.2"
 RECOMMENDED_GE = "GE-Proton11-17"
 GE_ARCHIVE_ROOT = RECOMMENDED_GE + "-x86_64"
 GE_ARCHIVE_URL = "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-17/GE-Proton11-17-x86_64.tar.gz"
@@ -327,7 +327,7 @@ class Manager:
         bootstrap = launcher.with_name("setup_runtime.py")
         args = (sys.executable, str(bootstrap), "start", "gui") if bootstrap.is_file() else (sys.executable, str(launcher), "gui")
         command = " ".join(desktop_arg(p) for p in args)
-        contents = "[Desktop Entry]\nType=Application\nName=Firestorm Linux (Hybrid)\nExec=" + command + "\nIcon=applications-games\nTerminal=false\nCategories=Game;\n"
+        contents = "[Desktop Entry]\nType=Application\nName=Firestorm Linux Settings\nExec=" + command + "\nIcon=applications-games\nTerminal=false\nCategories=Game;\n"
         # Write only this application's own shortcut, without touching Steam or other launchers.
         fd, tmp = tempfile.mkstemp(dir=applications)
         try:
@@ -805,23 +805,53 @@ class Manager:
                 "gamescope": shutil.which("gamescope"),
                 "free_gib": round(shutil.disk_usage(self.root).free / 1024**3, 1)}
 
-def gui(manager, smoke=False, quick=False):
+def gui(manager, smoke=False, quick=False, initial_message="", first_run=False):
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
     root = tk.Tk()
-    root.title("Firestorm Linux | Hybrid " + VERSION)
-    root.minsize(740, 520)
-    root.geometry("850x640")
+    root.title("Firestorm Linux Settings | " + VERSION)
+    root.minsize(680, 480)
+    root.geometry("780x570")
     style = ttk.Style(root)
-    style.configure("Heading.TLabel", font=("TkDefaultFont", 23, "bold"))
-    style.configure("Primary.TButton", padding=(14, 8))
+    style.theme_use("clam")
+    bg, panel, text, muted, accent = "#141923", "#202837", "#edf1f7", "#a8b5c7", "#217d8b"
+    root.configure(background=bg)
+    style.configure(".", background=bg, foreground=text, font=("TkDefaultFont", 10))
+    style.configure("TFrame", background=bg)
+    style.configure("TLabel", background=bg, foreground=text)
+    style.configure("Muted.TLabel", foreground=muted)
+    style.configure("Heading.TLabel", font=("TkDefaultFont", 19, "bold"))
+    style.configure("TButton", background=panel, foreground=text, padding=(10, 6), borderwidth=0)
+    style.map("TButton", background=[("active", "#334258"), ("disabled", "#202630")],
+              foreground=[("disabled", "#778293")])
+    style.configure("Primary.TButton", background=accent, foreground="#ffffff", padding=(14, 8))
+    style.map("Primary.TButton", background=[("active", "#2994a3"), ("disabled", "#202630")])
+    style.configure("TCombobox", fieldbackground=panel, background=panel, foreground=text, arrowcolor=text)
+    style.map("TCombobox", fieldbackground=[("readonly", panel)], foreground=[("readonly", text)])
+    style.configure("TCheckbutton", background=bg, foreground=text, indicatorbackground=panel)
+    style.map("TCheckbutton", background=[("active", bg)])
+    style.configure("TNotebook", background=bg, borderwidth=0)
+    style.configure("TNotebook.Tab", background=panel, foreground=muted, padding=(14, 8))
+    style.map("TNotebook.Tab", background=[("selected", accent)], foreground=[("selected", "#ffffff")])
+    root.option_add("*TCombobox*Listbox.background", panel)
+    root.option_add("*TCombobox*Listbox.foreground", text)
     frame = ttk.Frame(root, padding=20)
     frame.pack(fill="both", expand=True)
-    ttk.Label(frame, text="Firestorm Linux", style="Heading.TLabel").pack(anchor="w")
-    ttk.Label(frame, text="Official Windows launcher • Managed Proton • Release candidate").pack(anchor="w", pady=(0, 14))
+    ttk.Label(frame, text="Firestorm Linux Settings", style="Heading.TLabel").pack(anchor="w")
+    ttk.Label(frame, text="Compatibility and maintenance • Games and account are managed by Firestorm",
+              style="Muted.TLabel", wraplength=650).pack(anchor="w", pady=(0, 12))
     status = tk.StringVar()
-    ttk.Label(frame, textvariable=status, wraplength=620).pack(anchor="w")
-    settings = ttk.Frame(frame)
+    ttk.Label(frame, textvariable=status, wraplength=650).pack(anchor="w", pady=(0, 12))
+    tabs = ttk.Notebook(frame)
+    tabs.pack(fill="both", expand=True)
+    launch_page = ttk.Frame(tabs, padding=12)
+    settings_page = ttk.Frame(tabs, padding=12)
+    recovery_page = ttk.Frame(tabs, padding=12)
+    activity_page = ttk.Frame(tabs, padding=12)
+    for page, name in ((launch_page, "Setup"), (settings_page, "Compatibility"),
+                       (recovery_page, "Recovery"), (activity_page, "Activity")):
+        tabs.add(page, text=name)
+    settings = ttk.Frame(settings_page)
     settings.pack(fill="x", pady=12)
     ttk.Label(settings, text="Proton version or path").pack(side="left")
     proton = tk.StringVar(value=manager.settings["proton"])
@@ -833,16 +863,16 @@ def gui(manager, smoke=False, quick=False):
         else:
             messagebox.showinfo("Compatibility runner", "Install " + RECOMMENDED_GE + " with your Proton manager, then select its directory. GE-Proton automatic selection remains available.")
     ttk.Button(settings, text="Use recommended", command=choose_recommended).pack(side="left")
-    recommended = ttk.Label(frame, text="Compatibility candidate: " + RECOMMENDED_GE + " (upstream WebView2 fix)")
+    recommended = ttk.Label(settings_page, text="Compatibility candidate: " + RECOMMENDED_GE + " (upstream WebView2 fix)")
     recommended.pack(anchor="w")
-    profiles = ttk.Frame(frame)
+    profiles = ttk.Frame(settings_page)
     profiles.pack(fill="x")
     ttk.Label(profiles, text="WebView compatibility").pack(side="left")
     webview = tk.StringVar(value=manager.settings["webview"])
     ttk.Combobox(profiles, textvariable=webview, values=["default", "software", "x11", "opengl", "debug"], state="readonly", width=14).pack(side="left", padx=8)
     gamemode = tk.BooleanVar(value=manager.settings["gamemode"] == "on")
     ttk.Checkbutton(profiles, text="GameMode", variable=gamemode).pack(side="left", padx=8)
-    performance = ttk.Frame(frame)
+    performance = ttk.Frame(settings_page)
     performance.pack(fill="x", pady=4)
     mango = tk.BooleanVar(value=manager.settings["mangohud"] == "on")
     scope = tk.BooleanVar(value=manager.settings["gamescope"] == "on")
@@ -850,11 +880,12 @@ def gui(manager, smoke=False, quick=False):
     ttk.Checkbutton(performance, text="MangoHud", variable=mango).pack(side="left")
     ttk.Checkbutton(performance, text="Gamescope (whole session)", variable=scope).pack(side="left", padx=8)
     ttk.Combobox(performance, textvariable=resolution, values=["1920x1080", "2560x1440", "3840x2160"], width=12).pack(side="left")
-    actions = ttk.Frame(frame)
+    actions = ttk.Frame(launch_page)
     actions.pack(fill="x")
-    logpanel = ttk.Frame(frame)
+    logpanel = ttk.Frame(activity_page)
     logpanel.pack(fill="both", expand=True, pady=12)
-    output = tk.Text(logpanel, height=9, wrap="word", state="disabled")
+    output = tk.Text(logpanel, height=9, wrap="word", state="disabled", background=panel, foreground=text,
+                     insertbackground=text, relief="flat", padx=10, pady=10, font="TkFixedFont")
     scrollbar = ttk.Scrollbar(logpanel, command=output.yview)
     output.configure(yscrollcommand=scrollbar.set)
     scrollbar.pack(side="right", fill="y")
@@ -866,9 +897,10 @@ def gui(manager, smoke=False, quick=False):
     buttons = []
     def refresh():
         info = manager.status()
-        status.set("UMU: " + (info["umu"] or "not installed") + "\nWebView2: " + (", ".join(info["webview_versions"]) or "not detected") + "\nLauncher: " +
-                   (info["launcher"] or "not installed") + "\nFree disk: " +
-                   str(info["free_gib"]) + " GiB")
+        status.set(("Official launcher installed" if info["launcher"] else "First-time setup required") +
+                   "   |   UMU " + ("available" if info["umu"] else "missing") +
+                   "   |   WebView2 " + (", ".join(info["webview_versions"]) or "not detected") +
+                   "\n" + str(info["free_gib"]) + " GiB free  •  " + Path(info["proton"]).name)
     def append(message):
         output.configure(state="normal")
         output.insert("end", message + "\n")
@@ -891,6 +923,7 @@ def gui(manager, smoke=False, quick=False):
             messagebox.showerror("Settings error", str(exc))
             return
         busy = True
+        tabs.select(activity_page)
         for button in buttons:
             button.configure(state="disabled")
         def work():
@@ -969,9 +1002,9 @@ def gui(manager, smoke=False, quick=False):
         ("Safe launch", lambda: start(manager.launch_safe)),
         ("Local installer", local), ("Select EXE", select)):
         button = ttk.Button(actions, text=label, command=action, style="Primary.TButton" if label == "Open official launcher" else "TButton")
-        button.pack(side="left", padx=(0, 4))
+        button.pack(side="top", anchor="w", fill="x", pady=2)
         buttons.append(button)
-    recovery = ttk.Frame(frame)
+    recovery = ttk.Frame(recovery_page)
     recovery.pack(fill="x", pady=4)
     fallback = ttk.Button(recovery, text="OpenGL recovery (login only)", command=lambda: start(lambda emit: manager.launch_safe(emit, profile="opengl")))
     fallback.pack(side="left")
@@ -981,7 +1014,7 @@ def gui(manager, smoke=False, quick=False):
     buttons.append(x11)
     stop_button = ttk.Button(recovery, text="Stop active session", command=stop_session, state="disabled")
     stop_button.pack(side="left", padx=4)
-    footer = ttk.Frame(frame)
+    footer = ttk.Frame(recovery_page)
     footer.pack(fill="x")
     ttk.Button(footer, text="Official download page", command=lambda: webbrowser.open(DOWNLOAD_PAGE)).pack(side="left")
     ttk.Button(footer, text="Diagnostics", command=lambda: append(json.dumps(manager.doctor(), indent=2))).pack(side="left", padx=6)
@@ -994,7 +1027,7 @@ def gui(manager, smoke=False, quick=False):
     offline.pack(side="left", padx=4)
     buttons.append(offline)
     buttons.append(repair)
-    library = ttk.Frame(frame)
+    library = ttk.Frame(launch_page)
     library.pack(fill="x", pady=5)
     def link():
         directory = filedialog.askdirectory(title="Select existing Firestorm game folder")
@@ -1019,7 +1052,7 @@ def gui(manager, smoke=False, quick=False):
                             command=lambda: start(lambda emit: emit("Report: " + str(manager.export_diagnostics()))))
     diagnostic.pack(side="left", padx=4)
     buttons.append(diagnostic)
-    updates = ttk.Frame(frame)
+    updates = ttk.Frame(launch_page)
     updates.pack(fill="x", pady=4)
     def steam_setup():
         try:
@@ -1043,14 +1076,27 @@ def gui(manager, smoke=False, quick=False):
     check_button.pack(side="left", padx=4)
     buttons.append(check_button)
     ttk.Button(updates, text="Open releases", command=lambda: webbrowser.open(RELEASE_PAGE)).pack(side="left")
+    def save_settings():
+        start(lambda emit: emit("Compatibility settings saved."))
+    save_button = ttk.Button(settings_page, text="Save settings", command=save_settings, style="Primary.TButton")
+    save_button.pack(anchor="w", pady=12)
+    buttons.append(save_button)
     root.protocol("WM_DELETE_WINDOW", close)
     refresh()
+    if initial_message:
+        append(initial_message)
+        tabs.select(activity_page)
     if smoke:
         # Real Tk widgets and layout, no external processes or account access.
         root.update_idletasks()
         root.update()
         assert root.winfo_ismapped()
-        assert all(button.winfo_ismapped() for button in buttons)
+        for page in (launch_page, settings_page, recovery_page, activity_page):
+            tabs.select(page)
+            root.update_idletasks()
+            root.update()
+            assert page.winfo_ismapped()
+        assert all(button.winfo_exists() for button in buttons)
         root.destroy()
         print("GUI smoke test passed.")
         return
@@ -1068,7 +1114,20 @@ def gui(manager, smoke=False, quick=False):
             else:
                 quick_active = False
         root.after(0, direct_open)
+    if first_run:
+        root.after(0, lambda: install_official(open_after=True))
     root.mainloop()
+
+def quick_launch(manager, emit=print, settings_ui=gui):
+    """No Tk window for normal installed launches. Only show setup or errors."""
+    if not manager.launcher():
+        settings_ui(manager, first_run=True)
+        return
+    try:
+        manager.launch(emit)
+    except Exception as exc:
+        emit("Firestorm: " + str(exc))
+        settings_ui(manager, initial_message="Launch failed: " + str(exc))
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -1080,7 +1139,8 @@ def main():
     parser.add_argument("--resolution")
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("gui")
-    commands.add_parser("quick-launch", help="Open the installed official launcher with a minimized recovery controller.")
+    commands.add_parser("quick-launch", help="Open the installed official launcher without a Linux window.")
+    commands.add_parser("controlled-launch", help="Open with the optional visible recovery controller.")
     commands.add_parser("gui-smoke", help=argparse.SUPPRESS)
     safe = commands.add_parser("safe-launch")
     recover = safe.add_mutually_exclusive_group()
@@ -1136,6 +1196,8 @@ def main():
         if args.command == "check-updates":
             print(json.dumps(manager.check_updates(args.preview), indent=2))
         elif args.command == "quick-launch":
+            quick_launch(manager)
+        elif args.command == "controlled-launch":
             gui(manager, quick=True)
         elif args.command == "gui-smoke":
             gui(manager, smoke=True)
