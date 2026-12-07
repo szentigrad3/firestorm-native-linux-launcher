@@ -68,5 +68,27 @@ class RuntimeSetupTests(unittest.TestCase):
                  patch.object(runtime.subprocess, "run", return_value=CompletedProcess([], 0, "", "")):
                 self.assertEqual(runtime.sandbox_status(manager)["namespace_probe"], "passed")
 
+    def test_restricted_host_requires_system_umu(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = Manager(Path(tmp))
+            with patch.object(runtime.shutil, "which", return_value=None), \
+                 patch.object(runtime, "sandbox_status", return_value={"apparmor_userns_restricted": True, "namespace_probe": "failed", "detail": "uid map: Permission denied"}):
+                self.assertIn("distribution-supported UMU", runtime.managed_umu_blocker(manager))
+
+    def test_system_umu_uses_distribution_policy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = Manager(Path(tmp))
+            with patch.object(runtime.shutil, "which", return_value="/usr/bin/umu-run"), \
+                 patch.object(runtime, "sandbox_status") as probe:
+                self.assertIsNone(runtime.managed_umu_blocker(manager))
+                probe.assert_not_called()
+
+    def test_unrestricted_host_allows_managed_umu(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = Manager(Path(tmp))
+            with patch.object(runtime.shutil, "which", return_value=None), \
+                 patch.object(runtime, "sandbox_status", return_value={"apparmor_userns_restricted": False, "namespace_probe": "passed"}):
+                self.assertIsNone(runtime.managed_umu_blocker(manager))
+
 if __name__ == "__main__":
     unittest.main()
