@@ -18,9 +18,11 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = "2.0.0-alpha.1"
+VERSION = "2.0.0-alpha.2"
 DOWNLOAD_PAGE = "https://firestorm-servers.com/en/welcome/play"
-INSTALLER_URL = "https://firestorm-servers.com/download/launcher"
+INSTALLER_URL = "https://app-cdn.firestorm-servers.com/launcher-tauri/Firestorm%20Launcher%20Setup.exe"
+LAUNCHER_NAMES = {"firestormlauncher.exe", "firestorm launcher.exe", "firestorm-launcher.exe"}
+COMPONENTS = {"webview2", "vcrun2022", "corefonts"}
 MAX_INSTALLER = 512 * 1024 * 1024
 
 def data_root():
@@ -52,7 +54,7 @@ class Manager:
         self.config = self.root / "settings.json"
         self.logdir = self.root / "logs"
         self.logdir.mkdir(mode=0o700, exist_ok=True)
-        self.settings = {"proton": "GE-Proton", "launcher": ""}
+        self.settings = {"proton": "GE-Proton", "launcher": "", "webview": "default"}
         if self.config.exists():
             loaded = json.loads(self.config.read_text())
             if not isinstance(loaded, dict):
@@ -98,7 +100,30 @@ class Manager:
                    PROTON_VERB="waitforexitandrun")
         if self.settings["proton"].strip():
             env["PROTONPATH"] = os.path.expanduser(self.settings["proton"].strip())
+        # Never disable browser sandboxing or certificate verification.
+        env.pop("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", None)
+        env.pop("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", None)
+        if self.settings["webview"] == "software":
+            env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "--disable-gpu"
+        if self.settings["webview"] == "debug":
+            env["UMU_LOG"] = "debug"
+            env["PROTON_LOG"] = "1"
+            env["PROTON_LOG_DIR"] = str(self.logdir)
         return env
+
+    def installed_runners(self):
+        roots = [Path.home() / ".local/share/Steam/compatibilitytools.d",
+                 Path.home() / ".steam/root/compatibilitytools.d",
+                 Path.home() / ".local/share/umu/compatibilitytools",
+                 Path.home() / ".local/share/lutris/runners/proton",
+                 Path("/usr/share/steam/compatibilitytools.d")]
+        found = set()
+        for root in roots:
+            if root.is_dir():
+                for candidate in root.iterdir():
+                    if (candidate / "proton").is_file():
+                        found.add(str(candidate.resolve()))
+        return sorted(found)
 
     def launcher(self):
         drive = self.prefix / "drive_c"
@@ -108,9 +133,34 @@ class Manager:
                 return candidate
         for folder in ("Program Files (x86)", "Program Files"):
             candidate = drive / folder / "Firestorm Launcher" / "FirestormLauncher.exe"
-            if candidate.is_file():
+            if candidate.is_file() and candidate.resolve().is_relative_to(drive.resolve()):
                 return candidate
-        return None
+        # Search only application locations, never the game library or mapped host drives.
+        roots = [drive / "Program Files", drive / "Program Files (x86)"]
+        users = drive / "users"
+        if users.is_dir():
+            for user in users.iterdir():
+                roots.append(user / "AppData/Local/Programs")
+                roots.append(user / "AppData/Local/Firestorm Launcher")
+        found = set()
+        for root in roots:
+            if not root.is_dir() or not root.resolve().is_relative_to(drive.resolve()):
+                continue
+            for directory, dirs, files in os.walk(root, followlinks=False):
+                relative = Path(directory).relative_to(root)
+                if len(relative.parts) >= 5:
+                    dirs[:] = []
+                for name in files:
+                    if name.casefold() in LAUNCHER_NAMES:
+                        candidate = (Path(directory) / name).resolve()
+                        if candidate.is_relative_to(drive.resolve()):
+                            try:
+                                check_pe(candidate)
+                                found.add(candidate)
+                            except (OSError, ValueError):
+                                pass
+        # Ambiguous installs need an explicit selection; do not guess.
+        return next(iter(found)) if len(found) == 1 else None
 
     def select_launcher(self, path):
         candidate = Path(path).expanduser().resolve()
@@ -152,18 +202,28 @@ class Manager:
         finally:
             partial.unlink(missing_ok=True)
 
+    def repair_component(self, component, emit=print):
+        if component not in COMPONENTS:
+            raise ValueError("Unsupported compatibility component.")
+        with self.locked():
+            self.prefix.mkdir(mode=0o700, exist_ok=True)
+            self.run_command(["winetricks", component], self.root, emit)
+
     def run(self, executable, emit=print):
         executable = Path(executable).expanduser().resolve()
         check_pe(executable)
-        runner = self.runner()
         self.prefix.mkdir(mode=0o700, exist_ok=True)
+        self.run_command([str(executable)], executable.parent, emit)
+
+    def run_command(self, arguments, cwd, emit=print):
+        runner = self.runner()
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         log = self.logdir / (stamp + ".log")
-        emit("Starting " + executable.name + "; log: " + str(log))
+        emit("Starting " + Path(arguments[0]).name + "; log: " + str(log))
         with log.open("x", encoding="utf-8") as handle:
             os.chmod(log, 0o600)
-            result = subprocess.run([runner, str(executable)], env=self.environment(),
-                                    cwd=executable.parent, stdout=handle,
+            result = subprocess.run([runner, *arguments], env=self.environment(),
+                                    cwd=cwd, stdout=handle,
                                     stderr=subprocess.STDOUT, check=False)
         if result.returncode:
             raise RuntimeError(f"UMU exited with {result.returncode}. Review {log}")
@@ -191,6 +251,8 @@ class Manager:
                 "umu": shutil.which("umu-run"), "proton": self.settings["proton"] or "UMU default",
                 "launcher": str(self.launcher() or ""), "logs": str(self.logdir),
                 "session": os.environ.get("XDG_SESSION_TYPE", "unknown"),
+                "webview": self.settings["webview"], "installed_proton": self.installed_runners(),
+                "winetricks": shutil.which("winetricks"),
                 "free_gib": round(shutil.disk_usage(self.root).free / 1024**3, 1)}
 
 def gui(manager):
@@ -209,7 +271,12 @@ def gui(manager):
     settings.pack(fill="x", pady=12)
     ttk.Label(settings, text="Proton version or path").pack(side="left")
     proton = tk.StringVar(value=manager.settings["proton"])
-    ttk.Entry(settings, textvariable=proton).pack(side="left", fill="x", expand=True, padx=8)
+    ttk.Combobox(settings, textvariable=proton, values=["GE-Proton", "", *manager.installed_runners()]).pack(side="left", fill="x", expand=True, padx=8)
+    profiles = ttk.Frame(frame)
+    profiles.pack(fill="x")
+    ttk.Label(profiles, text="WebView compatibility").pack(side="left")
+    webview = tk.StringVar(value=manager.settings["webview"])
+    ttk.Combobox(profiles, textvariable=webview, values=["default", "software", "debug"], state="readonly", width=14).pack(side="left", padx=8)
     actions = ttk.Frame(frame)
     actions.pack(fill="x")
     output = tk.Text(frame, height=9, wrap="word", state="disabled")
@@ -232,6 +299,7 @@ def gui(manager):
         if busy:
             return
         manager.settings["proton"] = proton.get().strip()
+        manager.settings["webview"] = webview.get()
         try:
             manager.save()
         except OSError as exc:
@@ -291,6 +359,11 @@ def gui(manager):
     footer.pack(fill="x")
     ttk.Button(footer, text="Official download page", command=lambda: webbrowser.open(DOWNLOAD_PAGE)).pack(side="left")
     ttk.Button(footer, text="Diagnostics", command=lambda: append(json.dumps(manager.status(), indent=2))).pack(side="left", padx=6)
+    repair = ttk.Button(footer, text="Repair WebView2", command=lambda: (
+        start(lambda emit: manager.repair_component("webview2", emit))
+        if messagebox.askyesno("Repair WebView2", "Run Winetricks WebView2 installation in the managed prefix? This changes the prefix and may not work with every Proton version.") else None))
+    repair.pack(side="left", padx=6)
+    buttons.append(repair)
     root.protocol("WM_DELETE_WINDOW", close)
     refresh()
     poll()
@@ -299,12 +372,16 @@ def gui(manager):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--proton", help="GE-Proton, version name, or absolute Proton path")
+    parser.add_argument("--webview", choices=["default", "software", "debug"])
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("gui")
     commands.add_parser("status")
     install = commands.add_parser("install")
     install.add_argument("--file", help="Official installer already downloaded")
     commands.add_parser("launch")
+    commands.add_parser("runners")
+    repair = commands.add_parser("repair")
+    repair.add_argument("component", choices=sorted(COMPONENTS))
     select = commands.add_parser("select")
     select.add_argument("path")
     args = parser.parse_args()
@@ -313,7 +390,14 @@ def main():
         if args.proton is not None:
             manager.settings["proton"] = args.proton
             manager.save()
-        if args.command == "status":
+        if args.webview is not None:
+            manager.settings["webview"] = args.webview
+            manager.save()
+        if args.command == "runners":
+            print(json.dumps(manager.installed_runners(), indent=2))
+        elif args.command == "repair":
+            manager.repair_component(args.component)
+        elif args.command == "status":
             print(json.dumps(manager.status(), indent=2))
         elif args.command == "install":
             manager.install(args.file)
