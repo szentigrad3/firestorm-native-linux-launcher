@@ -1,0 +1,68 @@
+name: Publish verified Firestorm 2.0.0
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: "Type publish-v2.0.0 to authorize the public release"
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: publish-firestorm-2.0.0
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && inputs.confirmation == 'publish-v2.0.0'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE: 289eb4ca1f23fb2a0acbe492b78b319875a04e84
+      BUNDLE_RUN: '47834110735'
+      CORE_RUN: '47834110444'
+      PORTABLE_RUN: '47834110542'
+      RUNTIME_RUN: '47835496383'
+      RUNTIME_SOURCE: 9d2f9036b03accb46bc2b76bc559fbf7aee5c35b
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact release and supported system UMU gates
+        run: |
+          set -euo pipefail
+          for run in "$BUNDLE_RUN" "$CORE_RUN" "$PORTABLE_RUN"; do
+            gh api "repos/$GH_REPO/actions/runs/$run" | jq -e --arg source "$SOURCE" '.head_sha == $source and .status == "completed" and .conclusion == "success"'
+          done
+          gh api "repos/$GH_REPO/actions/runs/$RUNTIME_RUN" | jq -e --arg source "$RUNTIME_SOURCE" '.head_sha == $source'
+          gh api "repos/$GH_REPO/actions/runs/$RUNTIME_RUN/jobs" | jq -e 'any(.jobs[]; .name == "packaged (system)" and .status == "completed" and .conclusion == "success")'
+          git merge-base --is-ancestor "$SOURCE" HEAD
+          git merge-base --is-ancestor "$RUNTIME_SOURCE" HEAD
+          git diff --exit-code "$SOURCE" HEAD -- hybrid/launcher.py hybrid/install.sh hybrid/setup_runtime.py hybrid/update.py hybrid/README.md hybrid/portable.py hybrid/build_package.py hybrid/build_portable.py hybrid/build_appimage.sh LICENSE
+          if gh release view v2.0.0 >/dev/null 2>&1; then
+            echo "Release already exists; refusing overwrite."
+            exit 1
+          fi
+      - name: Retrieve original verified packages
+        run: |
+          set -euo pipefail
+          gh run download "$BUNDLE_RUN" --name firestorm-release-bundle --dir bundle
+          test "$(cat bundle/SOURCE_COMMIT)" = "$SOURCE"
+          cd bundle
+          sha256sum -c SHA256SUMS
+          sha256sum -c *.sha256
+          test -f firestorm-linux-2.0.0.pyz
+          test -f Firestorm-Linux-2.0.0-x86_64.AppImage
+          test -f firestorm-hybrid-2.0.0.tar.gz
+          python3 firestorm-linux-2.0.0.pyz --version | grep -Fx 2.0.0
+      - name: Create public release from tested source
+        run: |
+          set -euo pipefail
+          cp bundle/RELEASE_NOTES_2.0.0.md notes.md
+          printf '\nFinal 2.0.0 packages passed CI; startup was confirmed on CachyOS. The packaged system-UMU runtime check passed. Package source: %s.\n' "$SOURCE" >> notes.md
+          gh release create v2.0.0 --target "$SOURCE" --title "Firestorm Native Linux Launcher 2.0.0" --notes-file notes.md --latest bundle/*.pyz bundle/*.AppImage bundle/*.tar.gz bundle/*.sha256 bundle/SHA256SUMS bundle/SOURCE_COMMIT
