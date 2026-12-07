@@ -155,7 +155,7 @@ def main():
         else:
             # Normal desktop launch checks the selected fallback before offering
             # downloads, including when an old managed copy is already present.
-            if runtime_command(args.arguments) in ("gui", "quick-launch") and not any(a in ("-h", "--help") for a in args.arguments):
+            if runtime_command(args.arguments) in ("gui", "quick-launch", "controlled-launch") and not any(a in ("-h", "--help") for a in args.arguments):
                 blocker = managed_umu_blocker(manager)
                 missing = not shutil.which("umu-run", path=runtime_env(manager)["PATH"])
                 if blocker or missing:
