@@ -19,7 +19,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = "2.0.0-alpha.4"
+VERSION = "2.0.0-alpha.5"
 DOWNLOAD_PAGE = "https://firestorm-servers.com/en/welcome/play"
 INSTALLER_URL = "https://app-cdn.firestorm-servers.com/launcher-tauri/Firestorm%20Launcher%20Setup.exe"
 LAUNCHER_NAMES = {"firestormlauncher.exe", "firestorm launcher.exe", "firestorm-launcher.exe"}
@@ -386,6 +386,38 @@ class Manager:
                 raise RuntimeError("Install or select the official launcher first.")
             self.run(exe, emit)
 
+    def launch_safe(self, emit=print):
+        # Temporary recovery mode; never change persisted preferences.
+        with self.locked():
+            exe = self.launcher()
+            if exe is None:
+                raise RuntimeError("Install or select the official launcher first.")
+            previous = self.settings.copy()
+            try:
+                self.settings.update(webview="software", gamemode="off",
+                                     mangohud="off", gamescope="off")
+                self.run(exe, emit, performance=False)
+            finally:
+                self.settings = previous
+
+    def export_diagnostics(self):
+        # Deliberately exclude logs, account data, environment, paths, and game names.
+        info = self.doctor()
+        system = info["system"]
+        report = {"version": VERSION, "distro": system["distro"],
+                  "architecture": system["architecture"], "kernel": system["kernel"],
+                  "session": system["session"], "gpus": system["gpus"],
+                  "checks": info["checks"], "launcher_detected": bool(system["launcher"]),
+                  "webview": system["webview"], "free_gib": system["free_gib"],
+                  "profiles": {k: self.settings[k] for k in ("gamemode", "mangohud", "gamescope")},
+                  "proton": "custom path" if "/" in self.settings["proton"] else
+                            ("GE-Proton" if self.settings["proton"] == "GE-Proton" else "other/default"),
+                  "note": "No raw logs or account data included; review before sharing."}
+        fd, name = tempfile.mkstemp(prefix="diagnostic-", suffix=".json", dir=self.logdir)
+        with os.fdopen(fd, "w") as handle:
+            json.dump(report, handle, indent=2)
+        return Path(name)
+
     def resolution(self):
         try:
             width, height = (int(x) for x in self.settings["resolution"].lower().split("x"))
@@ -426,15 +458,19 @@ class Manager:
                 "gamescope": shutil.which("gamescope"),
                 "free_gib": round(shutil.disk_usage(self.root).free / 1024**3, 1)}
 
-def gui(manager):
+def gui(manager, smoke=False):
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
     root = tk.Tk()
     root.title("Firestorm Linux | Hybrid " + VERSION)
-    root.minsize(680, 430)
+    root.minsize(740, 520)
+    root.geometry("850x640")
+    style = ttk.Style(root)
+    style.configure("Heading.TLabel", font=("TkDefaultFont", 23, "bold"))
+    style.configure("Primary.TButton", padding=(14, 8))
     frame = ttk.Frame(root, padding=20)
     frame.pack(fill="both", expand=True)
-    ttk.Label(frame, text="Firestorm Linux", font=("TkDefaultFont", 22, "bold")).pack(anchor="w")
+    ttk.Label(frame, text="Firestorm Linux", style="Heading.TLabel").pack(anchor="w")
     ttk.Label(frame, text="Official Windows launcher • Managed Proton • Experimental").pack(anchor="w", pady=(0, 14))
     status = tk.StringVar()
     ttk.Label(frame, textvariable=status, wraplength=620).pack(anchor="w")
@@ -460,8 +496,13 @@ def gui(manager):
     ttk.Combobox(performance, textvariable=resolution, values=["1920x1080", "2560x1440", "3840x2160"], width=12).pack(side="left")
     actions = ttk.Frame(frame)
     actions.pack(fill="x")
-    output = tk.Text(frame, height=9, wrap="word", state="disabled")
-    output.pack(fill="both", expand=True, pady=12)
+    logpanel = ttk.Frame(frame)
+    logpanel.pack(fill="both", expand=True, pady=12)
+    output = tk.Text(logpanel, height=9, wrap="word", state="disabled")
+    scrollbar = ttk.Scrollbar(logpanel, command=output.yview)
+    output.configure(yscrollcommand=scrollbar.set)
+    scrollbar.pack(side="right", fill="y")
+    output.pack(side="left", fill="both", expand=True)
     events = queue.Queue()
     busy = False
     buttons = []
@@ -486,8 +527,9 @@ def gui(manager):
         manager.settings["gamescope"] = "on" if scope.get() else "off"
         manager.settings["resolution"] = resolution.get().strip()
         try:
+            manager.resolution()
             manager.save()
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             messagebox.showerror("Settings error", str(exc))
             return
         busy = True
@@ -536,8 +578,9 @@ def gui(manager):
     for label, action in (
         ("Install official launcher", lambda: start(lambda emit: manager.install(emit=emit))),
         ("Open official launcher", lambda: start(manager.launch)),
+        ("Safe launch", lambda: start(manager.launch_safe)),
         ("Local installer", local), ("Select EXE", select)):
-        button = ttk.Button(actions, text=label, command=action)
+        button = ttk.Button(actions, text=label, command=action, style="Primary.TButton" if label == "Open official launcher" else "TButton")
         button.pack(side="left", padx=(0, 4))
         buttons.append(button)
     footer = ttk.Frame(frame)
@@ -570,8 +613,21 @@ def gui(manager):
         button = ttk.Button(library, text=label, command=action)
         button.pack(side="left", padx=4)
         buttons.append(button)
+    diagnostic = ttk.Button(library, text="Export diagnostics",
+                            command=lambda: start(lambda emit: emit("Report: " + str(manager.export_diagnostics()))))
+    diagnostic.pack(side="left", padx=4)
+    buttons.append(diagnostic)
     root.protocol("WM_DELETE_WINDOW", close)
     refresh()
+    if smoke:
+        # Real Tk widgets and layout, no external processes or account access.
+        root.update_idletasks()
+        root.update()
+        assert root.winfo_ismapped()
+        assert all(button.winfo_ismapped() for button in buttons)
+        root.destroy()
+        print("GUI smoke test passed.")
+        return
     poll()
     root.mainloop()
 
@@ -585,6 +641,9 @@ def main():
     parser.add_argument("--resolution")
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("gui")
+    commands.add_parser("gui-smoke", help=argparse.SUPPRESS)
+    commands.add_parser("safe-launch")
+    commands.add_parser("export-diagnostics")
     commands.add_parser("status")
     commands.add_parser("doctor")
     install = commands.add_parser("install")
@@ -619,7 +678,13 @@ def main():
                 if key == "resolution":
                     manager.resolution()
                 manager.save()
-        if args.command == "doctor":
+        if args.command == "gui-smoke":
+            gui(manager, smoke=True)
+        elif args.command == "safe-launch":
+            manager.launch_safe()
+        elif args.command == "export-diagnostics":
+            print(manager.export_diagnostics())
+        elif args.command == "doctor":
             print(json.dumps(manager.doctor(), indent=2))
         elif args.command == "scan-games":
             print(json.dumps(manager.discover_games(args.roots or None), indent=2))
