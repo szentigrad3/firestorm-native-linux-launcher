@@ -428,5 +428,32 @@ class Tests(unittest.TestCase):
         self.assertFalse(self.manager.session_active())
         self.assertIn("ok", (self.manager.logdir / "normal-session.log").read_text())
 
+    def test_steam_native_entry_quotes_paths_and_preserves_library(self):
+        import subprocess
+        import sys
+        app = self.manager.root / "app with 'quotes'"
+        app.mkdir()
+        bootstrap = app / "setup_runtime.py"
+        bootstrap.write_text("import sys, json; print(json.dumps(sys.argv[1:]))\n")
+        steam = self.manager.root / "Steam/userdata/1/config"
+        steam.mkdir(parents=True)
+        shortcuts = steam / "shortcuts.vdf"
+        shortcuts.write_bytes(b"existing steam library")
+        with patch.dict("os.environ", {"XDG_DATA_HOME": str(self.manager.root)}), \
+             patch("launcher.__file__", str(app / "launcher.py")):
+            entry = self.manager.steam_entry()
+            self.assertEqual(entry, self.manager.root / "firestorm-hybrid-app/firestorm-play")
+            self.assertTrue(entry.stat().st_mode & 0o111)
+            result = subprocess.run([str(entry), "--help"], capture_output=True, text=True, check=True)
+            self.assertEqual(json.loads(result.stdout), ["start", "quick-launch", "--help"])
+            self.assertEqual(self.manager.steam_entry(), entry)
+        self.assertEqual(shortcuts.read_bytes(), b"existing steam library")
+        self.assertFalse(self.manager.prefix.exists())
+
+    def test_steam_entry_requires_installed_bootstrap(self):
+        with patch("launcher.__file__", str(self.manager.root / "launcher.py")):
+            with self.assertRaisesRegex(RuntimeError, "full Firestorm"):
+                self.manager.steam_entry()
+
 if __name__ == "__main__":
     unittest.main()
