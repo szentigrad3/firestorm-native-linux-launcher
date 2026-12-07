@@ -71,3 +71,16 @@ python3 hybrid/launcher.py --gamescope on --resolution 3840x2160 launch
 Gamescope wraps the whole official launcher and its children, not just the game. These modes require live compatibility testing; turn them off if login, updater, or launch fails. Installer and compatibility repair do not use the performance wrappers.
 
 Build a user-local distribution with `python3 hybrid/build_package.py`. GitHub Actions checks reproducibility and uploads the archive and SHA-256 file as a workflow artifact. This is a Python/Tkinter host-dependent package, not an AppImage. Extract the archive and run `sh install.sh`; it copies the wrapper into a stable per-user application directory and creates a desktop entry. Reinstalling the package replaces only the wrapper, preserving the managed prefix and game files. Do not run the installer as root. No automatic wrapper update or public release yet.
+
+## Alpha 5: recovery and graphical validation
+
+Safe launch uses software WebView rendering and temporarily disables performance wrappers without changing saved settings:
+```sh
+python3 hybrid/launcher.py safe-launch
+python3 hybrid/launcher.py export-diagnostics
+```
+The exported JSON omits raw logs, account data, local paths and game names; it still contains hardware/OS details and should be reviewed before sharing. It is saved locally with restrictive permissions.
+
+The package installer rejects root execution, serializes installation, refuses to replace the wrapper during an active managed session, syntax-checks the incoming file and retains one previous wrapper. Run `sh install.sh --rollback` from an extracted Alpha 5 or newer package to swap back to the previous wrapper. This does not roll back the Windows launcher, Proton, settings or game files. The installer depends on the standard Linux flock utility.
+
+CI adds an Xvfb graphical smoke test, desktop-file validation and installation/reinstallation/rollback checks. These exercise the Linux frontend, not the official Windows authentication or updater. Live official launcher and game testing are still required.
