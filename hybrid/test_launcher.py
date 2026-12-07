@@ -55,5 +55,38 @@ class Tests(unittest.TestCase):
             self.manager.run(path, lambda _: None)
             self.assertEqual(run.call_args.args[0], ["/usr/bin/umu-run", str(path)])
             self.assertEqual(run.call_args.kwargs["env"]["WINEPREFIX"], str(self.manager.prefix))
+    def test_discover_new_launcher_name(self):
+        path = self.manager.prefix / "drive_c" / "Program Files" / "Firestorm" / "Firestorm Launcher.exe"
+        path.parent.mkdir(parents=True)
+        fake_pe(path)
+        self.assertEqual(self.manager.launcher(), path)
+    def test_ambiguous_discovery(self):
+        for name in ("A", "B"):
+            path = self.manager.prefix / "drive_c" / "Program Files" / name / "Firestorm Launcher.exe"
+            path.parent.mkdir(parents=True)
+            fake_pe(path)
+        self.assertIsNone(self.manager.launcher())
+    def test_discovery_ignores_symlink_outside_prefix(self):
+        path = self.manager.root / "external.exe"
+        fake_pe(path)
+        link = self.manager.prefix / "drive_c" / "Program Files" / "Firestorm Launcher.exe"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(path)
+        self.assertIsNone(self.manager.launcher())
+    def test_webview_profile(self):
+        self.manager.settings["webview"] = "software"
+        with patch.dict("os.environ", {"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": "--no-sandbox"}):
+            self.assertEqual(self.manager.environment()["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"], "--disable-gpu")
+        self.manager.settings["webview"] = "default"
+        self.assertNotIn("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", self.manager.environment())
+    def test_repair_uses_managed_runtime(self):
+        with patch("shutil.which", return_value="/usr/bin/umu-run"), patch("subprocess.run") as run:
+            run.return_value.returncode = 0
+            self.manager.repair_component("webview2", lambda _: None)
+            self.assertEqual(run.call_args.args[0], ["/usr/bin/umu-run", "winetricks", "webview2"])
+            self.assertEqual(run.call_args.kwargs["env"]["WINEPREFIX"], str(self.manager.prefix))
+    def test_reject_unknown_component(self):
+        with self.assertRaises(ValueError):
+            self.manager.repair_component("unknown")
 if __name__ == "__main__":
     unittest.main()
