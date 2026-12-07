@@ -20,7 +20,7 @@ jobs:
         run: |
           sudo dpkg --add-architecture i386
           sudo apt-get update
-          sudo apt-get install -y wine wine64 wine32:i386 xvfb xauth xdotool
+          sudo apt-get install -y wine wine64 wine32:i386 xvfb xauth xdotool p7zip-full imagemagick
       - name: Execute official installer and observe window
         run: xvfb-run -a python3 hybrid/runtime_probe.py --runtime wine --output runtime-result
       - uses: actions/upload-artifact@v4
@@ -30,6 +30,8 @@ jobs:
           path: |
             runtime-result/result.json
             runtime-result/*.log
+            runtime-result/*.txt
+            runtime-result/*.png
           if-no-files-found: warn
 
   proton-11-17:
@@ -43,7 +45,7 @@ jobs:
         run: |
           sudo dpkg --add-architecture i386
           sudo apt-get update
-          sudo apt-get install -y xvfb xauth xdotool mesa-vulkan-drivers mesa-vulkan-drivers:i386 vulkan-tools bubblewrap
+          sudo apt-get install -y xvfb xauth xdotool mesa-vulkan-drivers mesa-vulkan-drivers:i386 vulkan-tools bubblewrap p7zip-full imagemagick
           curl -fL --retry 3 -o /tmp/python3-umu.deb https://github.com/Open-Wine-Components/umu-launcher/releases/download/1.4.4/python3-umu-launcher_1.4.4-1_amd64_ubuntu-noble.deb
           curl -fL --retry 3 -o /tmp/umu.deb https://github.com/Open-Wine-Components/umu-launcher/releases/download/1.4.4/umu-launcher_1.4.4-1_all_ubuntu-noble.deb
           echo '86b7a234f77fbcd13699654656192a12ed3852ec2bcc721506ae4f91436b3793  /tmp/python3-umu.deb' | sha256sum -c
@@ -63,6 +65,9 @@ jobs:
       - name: Retry using offline WebView2 in a fresh prefix
         if: always() && env.PINNED_PROTON != ''
         run: xvfb-run -a python3 hybrid/runtime_probe.py --runtime umu --proton "$PINNED_PROTON" --prepare-webview --output proton-offline-result
+      - name: Observe passive official installer in a fresh prefix
+        if: always() && env.PINNED_PROTON != ''
+        run: xvfb-run -a -s "-screen 0 1280x900x24" python3 hybrid/runtime_probe.py --runtime umu --proton "$PINNED_PROTON" --install-mode passive --output proton-passive-result
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -72,4 +77,12 @@ jobs:
             proton-result/*.log
             proton-offline-result/result.json
             proton-offline-result/*.log
+            proton-result/*.txt
+            proton-result/*.png
+            proton-offline-result/*.txt
+            proton-offline-result/*.png
+            proton-passive-result/result.json
+            proton-passive-result/*.log
+            proton-passive-result/*.txt
+            proton-passive-result/*.png
           if-no-files-found: warn
