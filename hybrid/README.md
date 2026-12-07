@@ -101,3 +101,15 @@ The new runtime_probe.py downloads the official installer into a disposable pref
 xvfb-run -a python3 hybrid/runtime_probe.py --runtime umu --output runtime-result
 ```
 Use --proton /absolute/path/to/GE-Proton11-1 for a pinned test. This may download a runner/runtime through UMU. A matching window title is only a startup signal; it does not prove the browser rendered or authentication, self-update or game execution work. Silent installer support is an assumption being tested. No game data or account credentials are used.
+
+## Alpha 8: installer failure isolation
+
+The clean Wine 9 and pinned UMU 1.4.4 / GE-Proton11-17 runs both downloaded the same official installer successfully but returned installer exit code 2, without discovering an installed launcher. The Proton run detected no WebView2 runtime. This does not establish the root cause.
+
+Try the explicit offline preparation action before installing Firestorm:
+```sh
+python3 hybrid/launcher.py prepare-webview
+```
+It downloads Microsoft's x64 Evergreen standalone runtime via its HTTPS download link and invokes /silent /install inside the same managed prefix. Existing detected WebView2 installations are not replaced. This is an experimental dependency preparation path, not a verified fix. See https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution .
+
+CI now runs a second pinned Proton experiment using a fresh prefix and the offline runtime, and retains installer/launch logs alongside the structured results. These logs are from credential-free CI tests only. Never publish your own raw launcher logs without reviewing them. The official Firestorm installer remains unmodified, and no browser security options are disabled.
