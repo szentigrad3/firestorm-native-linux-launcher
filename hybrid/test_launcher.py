@@ -232,5 +232,20 @@ class Tests(unittest.TestCase):
     def test_reject_unapproved_installer_source(self):
         with self.assertRaises(ValueError):
             self.manager.download_exe("https://example.org/test.exe", "FirestormLauncherSetup.exe")
+    def test_recommended_arch_suffix(self):
+        with patch.object(self.manager, "installed_runners", return_value=["/tools/GE-Proton11-17-x86_64"]):
+            self.assertEqual(self.manager.recommended_runner(), "/tools/GE-Proton11-17-x86_64")
+    def test_tauri_per_user_discovery(self):
+        path = self.manager.prefix / "drive_c/users/steamuser/AppData/Local/Firestorm Tauri/Firestorm Launcher.exe"
+        path.parent.mkdir(parents=True)
+        fake_pe(path)
+        self.assertEqual(self.manager.launcher(), path)
+    def test_passive_install(self):
+        installer = self.manager.root / "setup.exe"
+        fake_pe(installer)
+        with patch.object(self.manager, "runner", return_value="/usr/bin/umu-run"), \
+             patch.object(self.manager, "run_command") as run:
+            self.manager.install(installer, lambda _: None, passive=True)
+            self.assertEqual(run.call_args.args[0], [str(installer), "/P"])
 if __name__ == "__main__":
     unittest.main()
