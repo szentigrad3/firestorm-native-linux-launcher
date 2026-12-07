@@ -57,51 +57,10 @@ def desktop_arg(value):
     if any(c in value for c in "\n\r\x00"):
         raise ValueError("Invalid desktop shortcut path.")
     value = value.replace("%", "%%")
-    value = "".join(("\\" + c) if c in '\\"#!/usr/bin/env python3
-"""Firestorm Linux hybrid launcher - experimental compatibility frontend."""
-import argparse
-import contextlib
-import datetime
-import platform
-import fcntl
-import hashlib
-import json
-import os
-from pathlib import Path
-import queue
-import shutil
-import subprocess
-import sys
-import tempfile
-import threading
-import urllib.parse
-import urllib.request
-import webbrowser
-
-VERSION = "2.0.0-alpha.3"
-DOWNLOAD_PAGE = "https://firestorm-servers.com/en/welcome/play"
-INSTALLER_URL = "https://app-cdn.firestorm-servers.com/launcher-tauri/Firestorm%20Launcher%20Setup.exe"
-LAUNCHER_NAMES = {"firestormlauncher.exe", "firestorm launcher.exe", "firestorm-launcher.exe"}
-COMPONENTS = {"webview2", "vcrun2022", "corefonts"}
-MAX_INSTALLER = 512 * 1024 * 1024
-
-def data_root():
-    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "firestorm-hybrid"
-
-def check_pe(path):
-    with path.open("rb") as handle:
-        header = handle.read(64)
-        if len(header) != 64 or header[:2] != b"MZ":
-            raise ValueError("Not a Windows executable; download the installer from Firestorm.")
-        offset = int.from_bytes(header[60:64], "little")
-        if offset < 64 or offset > 16 * 1024 * 1024:
-            raise ValueError("Invalid executable header.")
-        handle.seek(offset)
-        if handle.read(4) != b"PE\0\0":
-            raise ValueError("Invalid Windows PE signature.")
-
-' else c for c in value)
+    special = {chr(92), chr(34), chr(36), chr(96)}
+    value = "".join((chr(92) + c) if c in special else c for c in value)
     return ('"' + value + '"').replace("\\", "\\\\")
+
 
 class HTTPSOnly(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
