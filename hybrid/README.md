@@ -187,3 +187,11 @@ Use the installed copy of setup_runtime.py for packaged installations. The boots
 The corrected UMU zipapp bootstrap passed run 47823069858. The pinned production GE-Proton downloader and prepared launcher settled-window step passed in run 47821493908. The latter is not a content-rendering or login assertion.
 
 The independent Installed Firestorm runtime workflow builds the distribution package, runs its normal user-local installer, then exercises the installed setup_runtime.py install-umu, start install, start status and start launch commands in a disposable CI environment. It requires the actual managed UMU and Proton paths, detected WebView2 versions, an installed launcher and a settled visible window. It collects credential-free logs and screenshots for inspection. It does not enter credentials, trigger an account action, download the game, or prove self-update behavior. The existing diagnostic probe is retained for failure isolation. Host prerequisites are installed on the disposable runner, not on users' computers.
+
+### Verified rendered interface and packaged-host blocker
+
+The completed pinned runtime run 47821493908 produced a screenshot of the actual Firestorm sign-in UI: logo, email/password inputs, account creation tab and Cloudflare widget in its verifying state. Rendering is confirmed; successful verification or authentication is not.
+
+The first packaged integration run 47823703922 successfully installed UMU and downloaded/extracted Proton, but Steam Runtime 4's pressure-vessel failed at `bwrap: setting up uid map: Permission denied` before WebView2 could install. The standalone zipapp does not provision the Linux host's security policy. The new setup_runtime.py doctor namespace probe is diagnostic only. Prefer the distro UMU package and supported Bubblewrap/AppArmor profile on restricted systems. No sysctl or security policy is modified by the application. CI loads Ubuntu's shipped Bubblewrap profile if required on its disposable runner and verifies namespace operation before testing the package again. A later screenshot is captured without interacting with login or verification.
+
+Evidence: https://github.com/szentigrad3/firestorm-native-linux-launcher/actions/runs/47821493908/artifacts/16060573027 and https://github.com/szentigrad3/firestorm-native-linux-launcher/actions/runs/47823703922 .
