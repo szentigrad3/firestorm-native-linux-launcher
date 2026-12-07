@@ -31,7 +31,8 @@ fi
 tmp=$(mktemp "$app/.launcher.XXXXXX")
 backup=$(mktemp "$app/.previous.XXXXXX")
 updater=$(mktemp "$app/.updater.XXXXXX")
-trap 'rm -f "$tmp" "$backup" "$updater"' EXIT HUP INT TERM
+bootstrap=$(mktemp "$app/.bootstrap.XXXXXX")
+trap 'rm -f "$tmp" "$backup" "$updater" "$bootstrap"' EXIT HUP INT TERM
 install -m 0755 "$source" "$tmp"
 "$python" -c 'import ast,sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$tmp"
 if [ "${1:-}" = "--rollback" ]; then
@@ -39,6 +40,10 @@ if [ "${1:-}" = "--rollback" ]; then
 elif [ -f "$here/update.py" ]; then
     install -m 0755 "$here/update.py" "$updater"
     "$python" -c 'import ast,sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$updater"
+fi
+if [ "${1:-}" != "--rollback" ] && [ -f "$here/setup_runtime.py" ]; then
+    install -m 0755 "$here/setup_runtime.py" "$bootstrap"
+    "$python" -c 'import ast,sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$bootstrap"
 fi
 if [ -f "$app/launcher.py" ]; then
     install -m 0755 "$app/launcher.py" "$backup"
@@ -48,7 +53,23 @@ mv -f "$tmp" "$app/launcher.py"
 if [ -s "$updater" ]; then
     mv -f "$updater" "$app/update.py"
 fi
+if [ -s "$bootstrap" ]; then
+    mv -f "$bootstrap" "$app/setup_runtime.py"
+fi
 "$python" "$app/launcher.py" shortcut
+if [ -f "$app/setup_runtime.py" ]; then
+    "$python" - "$app" "$data" <<'PY'
+import sys
+from pathlib import Path
+app, data = map(Path, sys.argv[1:])
+sys.path.insert(0, str(app))
+from launcher import desktop_arg
+target = data / "applications/firestorm-hybrid.desktop"
+lines = target.read_text().splitlines()
+command = " ".join(desktop_arg(x) for x in (sys.executable, str(app / "setup_runtime.py"), "start"))
+target.write_text("\n".join("Exec=" + command if line.startswith("Exec=") else line for line in lines) + "\n")
+PY
+fi
 if [ -f "$app/update.py" ]; then
     "$python" - "$app" "$data" <<'PY'
 import sys
