@@ -58,3 +58,16 @@ python3 hybrid/launcher.py shortcut
 ```
 
 GameMode is optional and wraps the whole UMU session; whether its effect reaches the game is a runtime test. Diagnostics report the presence of MangoHud, Gamescope and Vulkan tools but do not enable them. The desktop shortcut points to this source checkout and will need recreating if it moves.
+
+## Alpha 4: diagnostics, performance and installation
+
+Run `python3 hybrid/launcher.py doctor` for PCI GPU inventory, kernel, distribution, available runtime tools and distro-specific dependency guidance. This is a presence check, not a Vulkan benchmark. Install dependencies through trusted distribution or upstream packages; the wrapper does not invoke sudo.
+
+Optional session-level GameMode, MangoHud and Gamescope controls are disabled by default. For example:
+```sh
+python3 hybrid/launcher.py --gamemode on --mangohud on launch
+python3 hybrid/launcher.py --gamescope on --resolution 3840x2160 launch
+```
+Gamescope wraps the whole official launcher and its children, not just the game. These modes require live compatibility testing; turn them off if login, updater, or launch fails. Installer and compatibility repair do not use the performance wrappers.
+
+Build a user-local distribution with `python3 hybrid/build_package.py`. GitHub Actions checks reproducibility and uploads the archive and SHA-256 file as a workflow artifact. This is a Python/Tkinter host-dependent package, not an AppImage. Extract the archive and run `sh install.sh`; it copies the wrapper into a stable per-user application directory and creates a desktop entry. Reinstalling the package replaces only the wrapper, preserving the managed prefix and game files. Do not run the installer as root. No automatic wrapper update or public release yet.
