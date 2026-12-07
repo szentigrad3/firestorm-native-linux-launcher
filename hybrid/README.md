@@ -209,3 +209,17 @@ The screenshot from run 47821493908 proves UI rendering, not successful Cloudfla
 UMU 1.4.4's Ubuntu Noble package includes its own `bwrap-userns-restrict-umu` AppArmor profile and a package post-install hook to reload AppArmor. The standalone zipapp does not provide this host policy. This is confirmed by the upstream packaging manifest at https://github.com/Open-Wine-Components/umu-launcher/blob/1.4.4/packaging/deb/ubuntu/noble/python3-umu-launcher.install .
 
 The managed installed-runtime lane failed again at Bubblewrap's UID map setup, even at the normal XDG data location (run 47825033847). The desktop bootstrap and explicit runtime commands now stop before expensive downloads if the host reports both restricted AppArmor user namespaces and a failed Bubblewrap probe and no system UMU is available. Existing managed copies are covered too. Use a distribution-supported UMU package on these hosts; the application never modifies security settings. The standalone download/version check remains available independently of runtime execution. System UMU takes precedence and is not blocked by the generic Bubblewrap probe, since its packaged policy can apply differently. The distribution lane remains the reference for restricted systems.
+
+## Alpha 13: real CachyOS validation and first-run recovery
+
+A user test of Alpha 12 on CachyOS (KDE Wayland, AMD GPU) initially showed a blank window before the official launcher or WebView2 had been installed. The following explicit installation command completed sufficiently to display the original Firestorm games dashboard, including Midnight and Battle for Azeroth: Reforged:
+
+```sh
+python3 ~/.local/share/firestorm-hybrid-app/setup_runtime.py start --proton /path/to/GE-Proton11-17-x86_64 --webview software install
+```
+
+New installations now default to software WebView2 rendering, preserve the host display environment, and select an existing recommended Proton runner when available. Existing saved settings and prefixes are preserved. The normal software profile keeps Proton's game graphics path intact; the optional X11 recovery mode uses software WebView2 and an existing X display, while OpenGL recovery temporarily selects WineD3D for the entire session and is not recommended for gameplay. No browser security or certificate checks are disabled.
+
+The Open official launcher button now offers installation when missing and opens it upon successful setup. The CLI equivalent is `start open`. Recovery options are `start safe-launch`, `start safe-launch --x11`, and `start safe-launch --opengl`. Close the current official session before switching profiles. Command-line preflight now also handles global options before the subcommand. Recreating the desktop shortcut uses the installed bootstrap if available.
+
+The user's screenshot confirms the games dashboard renders on their hardware; game launch, patching, repair and self-update are not yet verified. Do not delete the existing prefix or reinstall the official launcher merely to update the Linux wrapper.
