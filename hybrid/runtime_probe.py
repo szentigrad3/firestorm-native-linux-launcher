@@ -12,12 +12,20 @@ import tempfile
 import time
 from launcher import Manager, WEBVIEW_INSTALLER_URL
 
-def run_bounded(command, env, log, seconds):
+def run_bounded(command, env, log, seconds, observe=None):
     with log.open("wb") as out:
         proc = subprocess.Popen(command, env=env, stdout=out, stderr=subprocess.STDOUT,
                                 start_new_session=True)
         try:
-            return proc.wait(timeout=seconds)
+            if observe is None:
+                return proc.wait(timeout=seconds)
+            deadline = time.monotonic() + seconds
+            while proc.poll() is None and time.monotonic() < deadline:
+                observe()
+                time.sleep(1)
+            if proc.poll() is not None:
+                return proc.returncode
+            raise subprocess.TimeoutExpired(command, seconds)
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGTERM)
             try:
@@ -39,6 +47,28 @@ def windows():
             titles.append(title[:200])
     return titles
 
+def capture_installer(output, seen):
+    for title in windows():
+        if title in seen or not re.search(r"firestorm|webview|setup|install|error", title, re.I):
+            continue
+        seen.add(title)
+        if len(seen) > 12:
+            return
+        if shutil.which("import"):
+            try:
+                subprocess.run(["import", "-window", "root", str(output / ("installer-%02d.png" % len(seen)))],
+                               timeout=10, check=False)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+def inspect_installer(installer, output):
+    tool = shutil.which("7z") or shutil.which("7zz")
+    if tool is None:
+        return
+    with (output / "installer-archive.txt").open("wb") as log:
+        subprocess.run([tool, "l", "-slt", str(installer)], stdout=log,
+                       stderr=subprocess.STDOUT, timeout=30, check=False)
+
 def launcher_window(titles):
     return any(re.search(r"firestorm", title, re.I) and
                not re.search(r"setup|install|error|update", title, re.I)
@@ -50,6 +80,7 @@ def main():
     parser.add_argument("--proton", default="GE-Proton")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--prepare-webview", action="store_true", help="Install Microsoft offline x64 runtime before Firestorm.")
+    parser.add_argument("--install-mode", choices=["silent", "passive"], default="silent")
     args = parser.parse_args()
     if not os.environ.get("DISPLAY") or not shutil.which("xdotool"):
         parser.error("Run under a dedicated Xvfb display with xdotool installed.")
@@ -62,7 +93,8 @@ def main():
               "visible_launcher_window": False, "authentication_tested": False,
               "self_update_tested": False, "game_tested": False,
               "stage": "initialization", "webview_versions": [], "launch_exit": None,
-              "offline_webview_requested": args.prepare_webview, "offline_webview_exit": None}
+              "offline_webview_requested": args.prepare_webview, "offline_webview_exit": None,
+              "install_mode": args.install_mode, "installer_windows": []}
     with tempfile.TemporaryDirectory(prefix="firestorm-probe-") as temp:
         manager = Manager(Path(temp))
         manager.settings["proton"] = args.proton
@@ -74,6 +106,7 @@ def main():
         try:
             report["stage"] = "download"
             installer = manager.download(lambda msg: print(msg, flush=True))
+            inspect_installer(installer, args.output)
             if args.prepare_webview:
                 report["stage"] = "webview_download"
                 offline = manager.download_exe(WEBVIEW_INSTALLER_URL,
@@ -88,8 +121,12 @@ def main():
                     return 1
             report["stage"] = "install"
             before = set(windows())
-            report["installer_exit"] = run_bounded([runner, str(installer), "/S"],
-                                                  env, args.output / "install.log", 240)
+            observed = set(before)
+            flag = "/P" if args.install_mode == "passive" else "/S"
+            report["installer_exit"] = run_bounded(
+                [runner, str(installer), flag], env, args.output / "install.log", 240,
+                observe=lambda: capture_installer(args.output, observed))
+            report["installer_windows"] = sorted(observed - before)
             report["stage"] = "discovery"
             report["webview_versions"] = manager.webview_inventory()
             exe = manager.launcher()
