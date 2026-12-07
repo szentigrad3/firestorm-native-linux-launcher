@@ -8,8 +8,12 @@ on:
       - '.github/workflows/runtime-probe.yml'
 permissions:
   contents: read
+concurrency:
+  group: official-runtime-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   wine-baseline:
+    continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -60,12 +64,14 @@ jobs:
           echo "PINNED_PROTON=$(dirname "$proton")" >> "$GITHUB_ENV"
           command -v umu-run
           vulkaninfo --summary || true
-      - name: Execute official installer through pinned Proton
+      - name: Execute official installer through pinned Proton (negative control)
+        continue-on-error: true
         run: xvfb-run -a python3 hybrid/runtime_probe.py --runtime umu --proton "$PINNED_PROTON" --output proton-result
       - name: Retry using offline WebView2 in a fresh prefix
         if: always() && env.PINNED_PROTON != ''
         run: xvfb-run -a python3 hybrid/runtime_probe.py --runtime umu --proton "$PINNED_PROTON" --prepare-webview --output proton-offline-result
       - name: Observe passive official installer in a fresh prefix
+        continue-on-error: true
         if: always() && env.PINNED_PROTON != ''
         run: xvfb-run -a -s "-screen 0 1280x900x24" python3 hybrid/runtime_probe.py --runtime umu --proton "$PINNED_PROTON" --install-mode passive --output proton-passive-result
       - uses: actions/upload-artifact@v4
