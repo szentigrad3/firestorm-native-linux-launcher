@@ -22,7 +22,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = "2.0.0-alpha.14"
+VERSION = "2.0.0-alpha.15"
 RECOMMENDED_GE = "GE-Proton11-17"
 GE_ARCHIVE_ROOT = RECOMMENDED_GE + "-x86_64"
 GE_ARCHIVE_URL = "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-17/GE-Proton11-17-x86_64.tar.gz"
@@ -312,6 +312,18 @@ class Manager:
             os.replace(tmp, target)
         finally:
             Path(tmp).unlink(missing_ok=True)
+        if bootstrap.is_file():
+            direct = applications / "firestorm-hybrid-play.desktop"
+            command = " ".join(desktop_arg(p) for p in (sys.executable, str(bootstrap), "start", "quick-launch"))
+            contents = "[Desktop Entry]\nType=Application\nName=Firestorm (Play)\nExec=" + command + "\nIcon=applications-games\nTerminal=false\nCategories=Game;\n"
+            fd, tmp = tempfile.mkstemp(dir=applications)
+            try:
+                with os.fdopen(fd, "w") as handle:
+                    handle.write(contents)
+                os.chmod(tmp, 0o644)
+                os.replace(tmp, direct)
+            finally:
+                Path(tmp).unlink(missing_ok=True)
         return target
 
     def installed_runners(self):
@@ -767,7 +779,7 @@ class Manager:
                 "gamescope": shutil.which("gamescope"),
                 "free_gib": round(shutil.disk_usage(self.root).free / 1024**3, 1)}
 
-def gui(manager, smoke=False):
+def gui(manager, smoke=False, quick=False):
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
     root = tk.Tk()
@@ -824,6 +836,7 @@ def gui(manager, smoke=False):
     events = queue.Queue()
     manager.interactive_sessions = True
     busy = False
+    quick_active = False
     buttons = []
     def refresh():
         info = manager.status()
@@ -858,8 +871,8 @@ def gui(manager, smoke=False):
             try:
                 action(lambda msg: events.put(("message", msg)))
             except Exception as exc:
-                events.put(("message", "Error: " + str(exc)))
-            finally:
+                events.put(("error", str(exc)))
+            else:
                 events.put(("done", ""))
         threading.Thread(target=work, daemon=False).start()
     def install_official(local=None, open_after=False):
@@ -885,7 +898,7 @@ def gui(manager, smoke=False):
             except (OSError, ValueError) as exc:
                 messagebox.showerror("Launcher selection", str(exc))
     def poll():
-        nonlocal busy
+        nonlocal busy, quick_active
         try:
             while True:
                 kind, message = events.get_nowait()
@@ -893,6 +906,15 @@ def gui(manager, smoke=False):
                     append(message)
                 else:
                     busy = False
+                    if kind == "error":
+                        append("Error: " + message)
+                        if quick_active:
+                            root.deiconify()
+                            root.lift()
+                    elif quick_active:
+                        root.destroy()
+                        return
+                    quick_active = False
                     for button in buttons:
                         button.configure(state="normal")
                     proton.set(manager.settings["proton"])
@@ -995,6 +1017,19 @@ def gui(manager, smoke=False):
         print("GUI smoke test passed.")
         return
     poll()
+    if quick:
+        def direct_open():
+            nonlocal quick_active
+            if not manager.launcher():
+                append("First-time setup required. Select Open official launcher to install.")
+                return
+            quick_active = True
+            start(manager.launch)
+            if busy:
+                root.iconify()
+            else:
+                quick_active = False
+        root.after(0, direct_open)
     root.mainloop()
 
 def main():
@@ -1007,6 +1042,7 @@ def main():
     parser.add_argument("--resolution")
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("gui")
+    commands.add_parser("quick-launch", help="Open the installed official launcher with a minimized recovery controller.")
     commands.add_parser("gui-smoke", help=argparse.SUPPRESS)
     safe = commands.add_parser("safe-launch")
     recover = safe.add_mutually_exclusive_group()
@@ -1060,6 +1096,8 @@ def main():
                 manager.save()
         if args.command == "check-updates":
             print(json.dumps(manager.check_updates(args.preview), indent=2))
+        elif args.command == "quick-launch":
+            gui(manager, quick=True)
         elif args.command == "gui-smoke":
             gui(manager, smoke=True)
         elif args.command == "acquire-proton":
