@@ -97,13 +97,116 @@ def apply_update(manager, release, emit=print):
         subprocess.run(["sh", str(stage / "install.sh"), "--update", expected_current], check=True)
     emit("Update installed. Restart the Linux wrapper. Previous wrapper retained for rollback.")
 
+def gui(manager, smoke=False):
+    import queue
+    import threading
+    import tkinter as tk
+    from tkinter import ttk, messagebox
+    root = tk.Tk()
+    root.title("Firestorm Linux — Wrapper Updates")
+    root.minsize(520, 260)
+    panel = ttk.Frame(root, padding=20)
+    panel.pack(fill="both", expand=True)
+    ttk.Label(panel, text="Linux wrapper updates", font=("TkDefaultFont", 18, "bold")).pack(anchor="w")
+    ttk.Label(panel, text="Installed version: " + VERSION).pack(anchor="w", pady=8)
+    ttk.Label(panel, text="Firestorm's Windows launcher and game updates remain independent.", wraplength=470).pack(anchor="w")
+    preview = tk.BooleanVar(value=False)
+    ttk.Checkbutton(panel, text="Include preview releases", variable=preview).pack(anchor="w", pady=8)
+    status = tk.StringVar(value="Check for a newer package.")
+    ttk.Label(panel, textvariable=status, wraplength=470).pack(anchor="w", pady=8)
+    buttons = ttk.Frame(panel)
+    buttons.pack(fill="x", pady=8)
+    events = queue.Queue()
+    busy = False
+    candidate = None
+
+    def work(task):
+        nonlocal busy
+        busy = True
+        check_button.configure(state="disabled")
+        apply_button.configure(state="disabled")
+        def run():
+            try:
+                events.put(("result", task()))
+            except Exception as exc:
+                events.put(("error", str(exc)))
+        threading.Thread(target=run, daemon=True).start()
+
+    def check():
+        nonlocal candidate
+        candidate = None
+        include = preview.get()
+        status.set("Checking releases…")
+        work(lambda: ("check", manager.check_updates(include)))
+
+    def apply():
+        nonlocal candidate
+        if not candidate or not messagebox.askyesno("Install wrapper update", "Install " + candidate["version"] + "? Close any running Firestorm launcher first. Game files will not be changed."):
+            return
+        selected = candidate
+        status.set("Downloading and verifying package…")
+        def task():
+            apply_update(manager, selected, lambda msg: events.put(("message", msg)))
+            return ("installed", None)
+        work(task)
+
+    def poll():
+        nonlocal busy, candidate
+        try:
+            while True:
+                kind, value = events.get_nowait()
+                if kind == "message":
+                    status.set(value)
+                    continue
+                busy = False
+                check_button.configure(state="normal")
+                if kind == "error":
+                    status.set("Update failed: " + value)
+                elif value[0] == "check":
+                    candidate = value[1]
+                    status.set("Available: " + candidate["version"] if candidate else "No newer compatible release found.")
+                else:
+                    candidate = None
+                    status.set("Update installed. Close and reopen the Linux wrapper.")
+                    check_button.configure(state="disabled")
+                apply_button.configure(state="normal" if candidate else "disabled")
+        except queue.Empty:
+            pass
+        root.after(100, poll)
+
+    def close():
+        if busy:
+            messagebox.showinfo("Update in progress", "Allow the update operation to finish before closing.")
+        else:
+            root.destroy()
+
+    check_button = ttk.Button(buttons, text="Check updates", command=check)
+    check_button.pack(side="left")
+    apply_button = ttk.Button(buttons, text="Install update", command=apply, state="disabled")
+    apply_button.pack(side="left", padx=8)
+    root.protocol("WM_DELETE_WINDOW", close)
+    if smoke:
+        root.update_idletasks()
+        root.update()
+        assert check_button.winfo_ismapped() and apply_button.winfo_ismapped()
+        root.destroy()
+        print("Graphical updater smoke test passed.")
+        return
+    poll()
+    root.mainloop()
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--preview", action="store_true")
+    parser.add_argument("--gui", action="store_true")
+    parser.add_argument("--gui-smoke", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--apply", action="store_true", help="Download and install the selected newer release.")
     args = parser.parse_args()
     try:
         manager = Manager()
+        if args.gui or args.gui_smoke:
+            gui(manager, smoke=args.gui_smoke)
+            return 0
         release = manager.check_updates(args.preview)
         if release is None:
             print("No newer compatible published wrapper package found.")
