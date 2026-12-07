@@ -78,6 +78,23 @@ def sandbox_guidance(info):
         return "Host bubblewrap not detected; the compatibility runtime may require additional distro prerequisites."
     return "Host Bubblewrap namespace probe passed."
 
+def managed_umu_blocker(manager):
+    """A restricted host can run distro UMU through its supplied policy.
+    Only block the standalone fallback when the read-only probe confirms
+    the specific restriction, rather than treating every diagnostic as fatal.
+    """
+    path = shutil.which("umu-run", path=runtime_env(manager)["PATH"])
+    if path and not Path(path).resolve().is_relative_to(managed_bin(manager).resolve()):
+        return None
+    info = sandbox_status(manager)
+    if info["apparmor_userns_restricted"] and info["namespace_probe"] == "failed":
+        return ("Standalone UMU cannot use this host's restricted user namespaces. "
+                "Install the distribution-supported UMU package with its supplied "
+                "Bubblewrap/AppArmor profile, then reopen Firestorm Linux. "
+                "No system security settings have been changed. "
+                + info.get("detail", ""))
+    return None
+
 def install_umu(manager, emit=print):
     with manager.locked():
         if shutil.which("umu-run", path=runtime_env(manager)["PATH"]):
@@ -131,7 +148,10 @@ def main():
                 root = tk.Tk()
                 root.withdraw()
                 try:
-                    if messagebox.askyesno("Firestorm runtime setup", "UMU is missing. Download the pinned official UMU 1.4.4 standalone launcher into Firestorm's user-local data directory? No administrator access is required.", parent=root):
+                    blocker = managed_umu_blocker(manager)
+                    if blocker:
+                        messagebox.showwarning("System UMU required", blocker, parent=root)
+                    elif messagebox.askyesno("Firestorm runtime setup", "UMU is missing. Download the pinned official UMU 1.4.4 standalone launcher into Firestorm's user-local data directory? No administrator access is required.", parent=root):
                         try:
                             install_umu(manager)
                         except Exception as exc:
@@ -139,6 +159,9 @@ def main():
                 finally:
                     root.destroy()
             if args.arguments and args.arguments[0] in ("install", "launch", "safe-launch", "prepare-webview", "repair"):
+                blocker = managed_umu_blocker(manager)
+                if blocker:
+                    raise RuntimeError(blocker)
                 info = sandbox_status(manager)
                 if info["namespace_probe"] != "passed":
                     print(sandbox_guidance(info), file=sys.stderr)
