@@ -19,3 +19,22 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m compileall -q hybrid
       - run: python -m unittest discover -s hybrid -v
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python hybrid/build_package.py --output dist
+          python hybrid/build_package.py --output second
+          cmp dist/*.tar.gz second/*.tar.gz
+          (cd dist && sha256sum -c *.sha256)
+          sh -n hybrid/install.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firestorm-hybrid-linux
+          path: dist/*
+          if-no-files-found: error
