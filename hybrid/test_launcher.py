@@ -88,5 +88,43 @@ class Tests(unittest.TestCase):
     def test_reject_unknown_component(self):
         with self.assertRaises(ValueError):
             self.manager.repair_component("unknown")
+    def test_scan_game_and_skip_symlink(self):
+        library = self.manager.root / "library"
+        game = library / "Firestorm"
+        game.mkdir(parents=True)
+        fake_pe(game / "Wow.exe")
+        (library / "alias").symlink_to(game)
+        self.assertEqual(self.manager.discover_games([library]), [str(game)])
+    def test_link_existing_game(self):
+        game = self.manager.root / "existing"
+        game.mkdir()
+        fake_pe(game / "Wow.exe")
+        (self.manager.prefix / "drive_c").mkdir(parents=True)
+        dos = self.manager.prefix / "dosdevices"
+        dos.mkdir()
+        (dos / "f:").symlink_to(self.manager.root / "missing")
+        self.assertEqual(self.manager.link_game(game), "G:\\")
+        self.assertEqual(self.manager.link_game(game), "G:\\")
+        self.assertEqual((dos / "g:").resolve(), game)
+        self.assertTrue((game / "Wow.exe").exists())
+    def test_link_requires_initialised_prefix(self):
+        game = self.manager.root / "existing"
+        game.mkdir()
+        fake_pe(game / "Wow.exe")
+        with self.assertRaises(RuntimeError):
+            self.manager.link_game(game)
+    def test_shortcut(self):
+        with patch.dict("os.environ", {"XDG_DATA_HOME": str(self.manager.root)}):
+            target = self.manager.create_shortcut()
+        self.assertIn("[Desktop Entry]\n", target.read_text())
+        self.assertIn("Exec=", target.read_text())
+    def test_gamemode_command(self):
+        path = self.manager.root / "installer.exe"
+        fake_pe(path)
+        self.manager.settings["gamemode"] = "on"
+        with patch("shutil.which", side_effect=lambda name: "/usr/bin/" + name), patch("subprocess.run") as run:
+            run.return_value.returncode = 0
+            self.manager.run(path, lambda _: None)
+            self.assertEqual(run.call_args.args[0], ["/usr/bin/gamemoderun", "/usr/bin/umu-run", str(path)])
 if __name__ == "__main__":
     unittest.main()
