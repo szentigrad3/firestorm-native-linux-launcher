@@ -160,5 +160,29 @@ class Tests(unittest.TestCase):
         with patch("shutil.which", side_effect=lambda n: "/usr/bin/umu-run" if n == "umu-run" else None):
             with self.assertRaises(RuntimeError):
                 self.manager.run(path, lambda _: None)
+    def test_safe_launch_restores_preferences(self):
+        path = self.manager.prefix / "drive_c" / "Launcher.exe"
+        path.parent.mkdir(parents=True)
+        fake_pe(path)
+        self.manager.select_launcher(path)
+        self.manager.settings.update(webview="debug", gamemode="on", gamescope="on")
+        self.manager.save()
+        before = self.manager.config.read_bytes()
+        with patch.object(self.manager, "run", side_effect=RuntimeError("failed")) as run:
+            with self.assertRaises(RuntimeError):
+                self.manager.launch_safe()
+            self.assertFalse(run.call_args.kwargs["performance"])
+        self.assertEqual(self.manager.settings["webview"], "debug")
+        self.assertEqual(self.manager.settings["gamemode"], "on")
+        self.assertEqual(self.manager.config.read_bytes(), before)
+    def test_export_diagnostics_omits_paths_and_raw_logs(self):
+        self.manager.settings["proton"] = "/private/custom/Proton"
+        (self.manager.logdir / "secret.log").write_text("private-token")
+        report = self.manager.export_diagnostics()
+        content = report.read_text()
+        self.assertNotIn("private-token", content)
+        self.assertNotIn("/private/custom/Proton", content)
+        self.assertNotIn(str(self.manager.root), content)
+        self.assertEqual(report.stat().st_mode & 0o777, 0o600)
 if __name__ == "__main__":
     unittest.main()
