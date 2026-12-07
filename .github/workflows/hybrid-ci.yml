@@ -65,6 +65,20 @@ jobs:
           test -f "$app/update.py"
           xvfb-run -a python3 "$app/launcher.py" gui-smoke
           xvfb-run -a python3 "$app/update.py" --gui-smoke
+          timeout 30s env -u DISPLAY -u WAYLAND_DISPLAY python3 - "$app" <<'PY'
+          import sys, tempfile
+          from pathlib import Path
+          sys.path.insert(0, sys.argv[1])
+          from launcher import Manager, quick_launch
+          with tempfile.TemporaryDirectory() as temp:
+              manager = Manager(temp)
+              manager.launcher = lambda: Path(temp) / "test.exe"
+              calls = []
+              manager.launch = lambda emit: calls.append("opened")
+              quick_launch(manager)
+              assert calls == ["opened"], calls
+              assert "tkinter" not in sys.modules
+          PY
           timeout 30s xvfb-run -a python3 - "$app" <<'PY'
           import sys, tempfile
           from pathlib import Path
