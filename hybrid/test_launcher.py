@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from launcher import Manager, check_pe
+from launcher import Manager, check_pe, gpu_inventory, distro_id
 
 def fake_pe(path):
     header = bytearray(128)
@@ -126,5 +126,39 @@ class Tests(unittest.TestCase):
             run.return_value.returncode = 0
             self.manager.run(path, lambda _: None)
             self.assertEqual(run.call_args.args[0], ["/usr/bin/gamemoderun", "/usr/bin/umu-run", str(path)])
+    def test_gpu_inventory(self):
+        root = self.manager.root / "drm"
+        device = root / "card0/device"
+        device.mkdir(parents=True)
+        (device / "vendor").write_text("0x1002\n")
+        (device / "device").write_text("0x744c\n")
+        self.assertEqual(gpu_inventory(root)[0]["vendor"], "AMD")
+    def test_performance_wrappers(self):
+        path = self.manager.root / "launcher.exe"
+        fake_pe(path)
+        self.manager.settings.update(gamemode="on", mangohud="on", gamescope="on", resolution="3840x2160")
+        with patch("shutil.which", side_effect=lambda n: "/usr/bin/" + n), patch("subprocess.run") as run:
+            run.return_value.returncode = 0
+            self.manager.run(path, lambda _: None)
+            self.assertEqual(run.call_args.args[0], ["/usr/bin/gamescope", "-w", "3840", "-h", "2160", "--", "/usr/bin/mangohud", "/usr/bin/gamemoderun", "/usr/bin/umu-run", str(path)])
+            self.manager.run(path, lambda _: None, performance=False)
+            self.assertEqual(run.call_args.args[0], ["/usr/bin/umu-run", str(path)])
+            self.assertNotIn("MANGOHUD", run.call_args.kwargs["env"])
+    def test_invalid_resolution(self):
+        for bad in ("bad", "0x0", "8000x6000"):
+            self.manager.settings["resolution"] = bad
+            with self.assertRaises(ValueError):
+                self.manager.resolution()
+    def test_distro_parser(self):
+        path = self.manager.root / "os-release"
+        path.write_text('NAME="CachyOS"\nID=cachyos\n')
+        self.assertEqual(distro_id(path), "cachyos")
+    def test_missing_optional_wrapper(self):
+        path = self.manager.root / "launcher.exe"
+        fake_pe(path)
+        self.manager.settings["gamescope"] = "on"
+        with patch("shutil.which", side_effect=lambda n: "/usr/bin/umu-run" if n == "umu-run" else None):
+            with self.assertRaises(RuntimeError):
+                self.manager.run(path, lambda _: None)
 if __name__ == "__main__":
     unittest.main()
