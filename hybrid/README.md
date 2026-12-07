@@ -1,4 +1,10 @@
-# Firestorm Hybrid 2.0 alpha
+# Firestorm Hybrid 2.0 RC1
+
+Current release candidate: 2.0.0-rc.1. Alpha 16 has been confirmed by the maintainer to install, render the official dashboard and run World of Warcraft on CachyOS. AppImage installation and upgrade passed in extract-and-run CI. RC1 preserves the known-working Proton and WebView configuration; it does not change the official launcher or game runtime. See the [project installation and migration guide](../README.md) for current instructions.
+
+The remaining sections are chronological development notes. Earlier statements about missing tests or experimental defaults describe their respective historical versions, not current status. Steam client execution, real official launcher self-update and game patching remain unverified.
+
+# Historical alpha development notes
 
 Experimental Linux frontend for the unmodified official Windows launcher. Legacy releases remain untouched. Authentication, updates and game downloads are delegated to the official program, not replicated.
 
