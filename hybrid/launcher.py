@@ -20,10 +20,11 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = "2.0.0-alpha.7"
+VERSION = "2.0.0-alpha.8"
 RECOMMENDED_GE = "GE-Proton11-17"
 DOWNLOAD_PAGE = "https://firestorm-servers.com/en/welcome/play"
 INSTALLER_URL = "https://app-cdn.firestorm-servers.com/launcher-tauri/Firestorm%20Launcher%20Setup.exe"
+WEBVIEW_INSTALLER_URL = "https://go.microsoft.com/fwlink/?linkid=2124701"
 LAUNCHER_NAMES = {"firestormlauncher.exe", "firestorm launcher.exe", "firestorm-launcher.exe"}
 COMPONENTS = {"webview2", "vcrun2022", "corefonts", "d3dcompiler_47"}
 RELEASE_API = "https://api.github.com/repos/szentigrad3/firestorm-native-linux-launcher/releases?per_page=50"
@@ -359,9 +360,14 @@ class Manager:
         self.save()
 
     def download(self, emit=print):
-        target = self.root / "FirestormLauncherSetup.exe"
+        return self.download_exe(INSTALLER_URL, "FirestormLauncherSetup.exe", emit)
+
+    def download_exe(self, url, filename, emit=print):
+        if filename not in {"FirestormLauncherSetup.exe", "MicrosoftEdgeWebView2RuntimeInstallerX64.exe"} or url not in {INSTALLER_URL, WEBVIEW_INSTALLER_URL}:
+            raise ValueError("Unsupported official installer source.")
+        target = self.root / filename
         opener = urllib.request.build_opener(HTTPSOnly())
-        req = urllib.request.Request(INSTALLER_URL, headers={"User-Agent": "FirestormHybrid/" + VERSION})
+        req = urllib.request.Request(url, headers={"User-Agent": "FirestormHybrid/" + VERSION})
         fd, name = tempfile.mkstemp(prefix="installer-", suffix=".part", dir=self.root)
         partial = Path(name)
         digest = hashlib.sha256()
@@ -389,6 +395,23 @@ class Manager:
             return target
         finally:
             partial.unlink(missing_ok=True)
+
+    def prepare_webview(self, emit=print):
+        with self.locked():
+            self.runner()
+            if self.webview_inventory():
+                emit("WebView2 executable already detected; installation skipped.")
+                return
+            if platform.machine() not in ("x86_64", "AMD64"):
+                raise RuntimeError("Offline WebView2 preparation currently supports x86-64 only.")
+            installer = self.download_exe(WEBVIEW_INSTALLER_URL,
+                                          "MicrosoftEdgeWebView2RuntimeInstallerX64.exe", emit)
+            self.prefix.mkdir(mode=0o700, exist_ok=True)
+            self.run_command([str(installer), "/silent", "/install"], installer.parent, emit)
+            versions = self.webview_inventory()
+            if not versions:
+                raise RuntimeError("Microsoft installer exited but WebView2 was not detected.")
+            emit("Detected WebView2: " + ", ".join(versions))
 
     def repair_component(self, component, emit=print):
         if component not in COMPONENTS:
@@ -676,6 +699,10 @@ def gui(manager, smoke=False):
         start(lambda emit: manager.repair_component("webview2", emit))
         if messagebox.askyesno("Repair WebView2", "Run Winetricks WebView2 installation in the managed prefix? This changes the prefix and may not work with every Proton version.") else None))
     repair.pack(side="left", padx=6)
+    offline = ttk.Button(footer, text="Offline WebView2", command=lambda: (
+        start(manager.prepare_webview) if messagebox.askyesno("Prepare WebView2", "Download and run Microsoft’s official x64 offline runtime installer in the managed prefix?") else None))
+    offline.pack(side="left", padx=4)
+    buttons.append(offline)
     buttons.append(repair)
     library = ttk.Frame(frame)
     library.pack(fill="x", pady=5)
@@ -740,6 +767,7 @@ def main():
     commands.add_parser("gui")
     commands.add_parser("gui-smoke", help=argparse.SUPPRESS)
     commands.add_parser("safe-launch")
+    commands.add_parser("prepare-webview")
     commands.add_parser("export-diagnostics")
     commands.add_parser("status")
     commands.add_parser("doctor")
@@ -781,6 +809,8 @@ def main():
             print(json.dumps(manager.check_updates(args.preview), indent=2))
         elif args.command == "gui-smoke":
             gui(manager, smoke=True)
+        elif args.command == "prepare-webview":
+            manager.prepare_webview()
         elif args.command == "safe-launch":
             manager.launch_safe()
         elif args.command == "export-diagnostics":
