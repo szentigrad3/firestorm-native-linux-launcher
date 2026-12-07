@@ -245,7 +245,28 @@ class Tests(unittest.TestCase):
         fake_pe(installer)
         with patch.object(self.manager, "runner", return_value="/usr/bin/umu-run"), \
              patch.object(self.manager, "run_command") as run:
-            self.manager.install(installer, lambda _: None, passive=True)
+            with patch.object(self.manager, "launcher", return_value=installer):
+                self.manager.install(installer, lambda _: None, passive=True, prepare=False)
             self.assertEqual(run.call_args.args[0], [str(installer), "/P"])
+    def test_prepared_install_sequence(self):
+        installer = self.manager.root / "setup.exe"
+        fake_pe(installer)
+        calls = []
+        with patch.object(self.manager, "runner", return_value="/usr/bin/umu-run"), \
+             patch.object(self.manager, "recommended_runner", return_value="/tools/GE-Proton11-17-x86_64"), \
+             patch.object(self.manager, "_prepare_webview_locked", side_effect=lambda emit: calls.append("webview")), \
+             patch.object(self.manager, "run_command", side_effect=lambda *a: calls.append(a[0])), \
+             patch.object(self.manager, "launcher", return_value=installer):
+            self.manager.install(installer, lambda _: None, silent=True)
+        self.assertEqual(calls, ["webview", [str(installer), "/S"]])
+        self.assertEqual(self.manager.settings["proton"], "/tools/GE-Proton11-17-x86_64")
+    def test_install_stops_if_preparation_fails(self):
+        with patch.object(self.manager, "runner", return_value="/usr/bin/umu-run"), \
+             patch.object(self.manager, "recommended_runner", return_value=None), \
+             patch.object(self.manager, "_prepare_webview_locked", side_effect=RuntimeError("failed")), \
+             patch.object(self.manager, "download") as download:
+            with self.assertRaises(RuntimeError):
+                self.manager.install(emit=lambda _: None)
+            download.assert_not_called()
 if __name__ == "__main__":
     unittest.main()
