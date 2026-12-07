@@ -20,7 +20,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = "2.0.0-alpha.8"
+VERSION = "2.0.0-alpha.9"
 RECOMMENDED_GE = "GE-Proton11-17"
 DOWNLOAD_PAGE = "https://firestorm-servers.com/en/welcome/play"
 INSTALLER_URL = "https://app-cdn.firestorm-servers.com/launcher-tauri/Firestorm%20Launcher%20Setup.exe"
@@ -310,7 +310,7 @@ class Manager:
 
     def recommended_runner(self):
         for path in self.installed_runners():
-            if Path(path).name == RECOMMENDED_GE:
+            if Path(path).name in {RECOMMENDED_GE, RECOMMENDED_GE + "-x86_64"}:
                 return path
         return None
 
@@ -331,6 +331,10 @@ class Manager:
             for user in users.iterdir():
                 roots.append(user / "AppData/Local/Programs")
                 roots.append(user / "AppData/Local/Firestorm Launcher")
+                local = user / "AppData/Local"
+                if local.is_dir() and local.resolve().is_relative_to(drive.resolve()):
+                    roots.extend(folder for folder in local.iterdir()
+                                 if folder.is_dir() and "firestorm" in folder.name.casefold())
         found = set()
         for root in roots:
             if not root.is_dir() or not root.resolve().is_relative_to(drive.resolve()):
@@ -455,11 +459,17 @@ class Manager:
             raise RuntimeError(f"UMU exited with {result.returncode}. Review {log}")
         emit("UMU session finished. Log: " + str(log))
 
-    def install(self, local=None, emit=print):
+    def install(self, local=None, emit=print, passive=False):
         with self.locked():
             self.runner()
             installer = Path(local) if local else self.download(emit)
-            self.run(installer, emit, performance=False)
+            if passive:
+                installer = Path(installer).expanduser().resolve()
+                check_pe(installer)
+                self.prefix.mkdir(mode=0o700, exist_ok=True)
+                self.run_command([str(installer), "/P"], installer.parent, emit)
+            else:
+                self.run(installer, emit, performance=False)
             if self.launcher():
                 emit("Official launcher detected.")
             else:
@@ -775,6 +785,7 @@ def main():
     update.add_argument("--preview", action="store_true")
     install = commands.add_parser("install")
     install.add_argument("--file", help="Official installer already downloaded")
+    install.add_argument("--passive", action="store_true", help="Experimental Tauri NSIS passive install with progress window.")
     commands.add_parser("launch")
     commands.add_parser("runners")
     scan = commands.add_parser("scan-games")
@@ -830,7 +841,7 @@ def main():
         elif args.command == "status":
             print(json.dumps(manager.status(), indent=2))
         elif args.command == "install":
-            manager.install(args.file)
+            manager.install(args.file, passive=args.passive)
         elif args.command == "launch":
             manager.launch()
         elif args.command == "select":
