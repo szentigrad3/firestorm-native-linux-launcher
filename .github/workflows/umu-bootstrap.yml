@@ -1,0 +1,24 @@
+name: Managed UMU bootstrap
+on:
+  push:
+    branches: [v2-official-launcher]
+    paths: ['hybrid/setup_runtime.py', '.github/workflows/umu-bootstrap.yml']
+permissions:
+  contents: read
+jobs:
+  zipapp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install and run actual pinned UMU zipapp without root
+        run: |
+          export XDG_DATA_HOME="$RUNNER_TEMP/umu-bootstrap"
+          if command -v umu-run; then echo "Unexpected preinstalled UMU"; exit 1; fi
+          python3 hybrid/setup_runtime.py install-umu
+          test -x "$XDG_DATA_HOME/firestorm-hybrid/tools/umu-1.4.4/bin/umu-run"
+          "$XDG_DATA_HOME/firestorm-hybrid/tools/umu-1.4.4/bin/umu-run" --version
+          python3 hybrid/setup_runtime.py start status
+          python3 hybrid/setup_runtime.py install-umu
