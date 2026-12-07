@@ -48,7 +48,17 @@ def launch_once(args, output, report):
                 if launcher_window(set(windows()) - before):
                     report["visible_launcher_window"] = True
                     capture_launcher(output, report, before)
-                    return report.get("settled_launcher_window", False)
+                    if not report.get("settled_launcher_window", False):
+                        return False
+                    # Observe only; do not submit credentials or interact with verification.
+                    time.sleep(30)
+                    report["later_window_titles"] = sorted(set(windows()) - before)
+                    report["later_window_visible"] = launcher_window(report["later_window_titles"])
+                    if shutil.which("import"):
+                        capture = subprocess.run(["import", "-window", "root", str(output / "launcher-after-30s.png")],
+                                                 timeout=15, check=False)
+                        report["later_screenshot"] = capture.returncode == 0
+                    return report["later_window_visible"]
                 if proc.poll() is not None:
                     report["exit"] = proc.returncode
                     return False
@@ -82,6 +92,7 @@ def main():
         report["stage"] = "install"
         report["install_exit"] = command(bootstrap + ["start", "install"], output / "install.log", 1000)
         if report["install_exit"]:
+            print((output / "install.log").read_text(errors="replace")[-4000:], flush=True)
             return 1
         report["stage"] = "status"
         status = subprocess.run(bootstrap + ["start", "status"], capture_output=True,
