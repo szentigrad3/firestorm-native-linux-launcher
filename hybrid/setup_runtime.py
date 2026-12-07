@@ -58,14 +58,16 @@ def install_umu(manager, emit=print):
         directory.mkdir(parents=True, mode=0o700, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".umu-", dir=directory) as temp:
             stage = Path(temp) / "umu-run"
-            # Use the same host Python as the wrapper, not the build host's shebang.
-            # The archive's ZIP offsets remain valid for a prepended shebang.
-            if binary.startswith(b"#!"):
-                binary = binary.split(b"\n", 1)[1]
+            # Rebuild ZIP offsets for the new interpreter header. Copying the
+            # compressed bytes after changing the header can break zipimport.
             interpreter = os.fsencode(sys.executable)
             if b"\n" in interpreter or b" " in interpreter:
                 raise RuntimeError("Python interpreter path cannot be used in a shebang.")
-            stage.write_bytes(b"#!" + interpreter + b"\n" + binary)
+            with stage.open("wb") as dest:
+                dest.write(b"#!" + interpreter + b"\n")
+                with zipfile.ZipFile(io.BytesIO(binary)) as original, zipfile.ZipFile(dest, "w") as rebuilt:
+                    for entry in original.infolist():
+                        rebuilt.writestr(entry, original.read(entry))
             stage.chmod(0o755)
             result = subprocess.run([str(stage), "--version"], env=runtime_env(manager),
                                     capture_output=True, text=True, timeout=30)
