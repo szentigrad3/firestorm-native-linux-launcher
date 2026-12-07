@@ -58,6 +58,8 @@ jobs:
           desktop-file-validate "$XDG_DATA_HOME/applications/firestorm-hybrid-play.desktop"
           grep -F '"quick-launch"' "$XDG_DATA_HOME/applications/firestorm-hybrid-play.desktop"
           app="$XDG_DATA_HOME/firestorm-hybrid-app"
+          test -x "$app/firestorm-play"
+          "$app/firestorm-play" --help
           python3 "$app/launcher.py" status
           python3 "$app/update.py" --help
           test -f "$app/update.py"
@@ -84,4 +86,5 @@ jobs:
           cmp "$app/launcher.py" "$RUNNER_TEMP/expected.py"
           sh install.sh --rollback
           grep -F '# integration-test marker' "$app/launcher.py"
+          test -x "$app/firestorm-play"
           test ! -d "$XDG_DATA_HOME/firestorm-hybrid/prefix"
