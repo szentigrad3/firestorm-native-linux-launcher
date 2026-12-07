@@ -1,0 +1,37 @@
+name: Installed Firestorm runtime
+on:
+  push:
+    branches: [v2-official-launcher]
+    paths: ['hybrid/integration_runtime.py', '.github/workflows/installed-runtime.yml']
+permissions:
+  contents: read
+jobs:
+  packaged:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install host prerequisites
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y python3-tk xvfb xauth xdotool mesa-vulkan-drivers mesa-vulkan-drivers:i386 vulkan-tools bubblewrap imagemagick
+      - name: Build and install wrapper package
+        run: |
+          export XDG_DATA_HOME="$RUNNER_TEMP/installed-firestorm"
+          echo "XDG_DATA_HOME=$XDG_DATA_HOME" >> "$GITHUB_ENV"
+          python3 hybrid/build_package.py --output dist
+          (cd dist && sha256sum -c *.sha256)
+          tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"/firestorm-hybrid-*/
+          sh install.sh
+      - name: Exercise full installed compatibility chain
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" python3 hybrid/integration_runtime.py --output installed-runtime
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installed-firestorm-runtime
+          path: installed-runtime/
+          if-no-files-found: warn
