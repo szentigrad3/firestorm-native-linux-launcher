@@ -213,5 +213,24 @@ class Tests(unittest.TestCase):
         from runtime_probe import launcher_window
         self.assertFalse(launcher_window(["Firestorm Setup", "Firestorm Error"]))
         self.assertTrue(launcher_window(["Firestorm Launcher"]))
+    def test_offline_webview_preparation(self):
+        installer = self.manager.root / "MicrosoftEdgeWebView2RuntimeInstallerX64.exe"
+        fake_pe(installer)
+        with patch.object(self.manager, "runner", return_value="/usr/bin/umu-run"), \
+             patch("platform.machine", return_value="x86_64"), \
+             patch.object(self.manager, "webview_inventory", side_effect=[[], ["158.0.1.2"]]), \
+             patch.object(self.manager, "download_exe", return_value=installer), \
+             patch.object(self.manager, "run_command") as run:
+            self.manager.prepare_webview(lambda _: None)
+            self.assertEqual(run.call_args.args[0], [str(installer), "/silent", "/install"])
+    def test_offline_webview_already_present(self):
+        with patch.object(self.manager, "runner", return_value="/usr/bin/umu-run"), \
+             patch.object(self.manager, "webview_inventory", return_value=["158.0.1.2"]), \
+             patch.object(self.manager, "download_exe") as download:
+            self.manager.prepare_webview(lambda _: None)
+            download.assert_not_called()
+    def test_reject_unapproved_installer_source(self):
+        with self.assertRaises(ValueError):
+            self.manager.download_exe("https://example.org/test.exe", "FirestormLauncherSetup.exe")
 if __name__ == "__main__":
     unittest.main()
