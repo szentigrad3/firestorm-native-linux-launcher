@@ -1,0 +1,30 @@
+name: Official launcher runtime probe
+on:
+  push:
+    branches: [v2-official-launcher]
+    paths:
+      - 'hybrid/runtime_probe.py'
+      - '.github/workflows/runtime-probe.yml'
+permissions:
+  contents: read
+jobs:
+  wine-baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install compatibility baseline
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y wine wine64 wine32:i386 xvfb xauth xdotool
+      - name: Execute official installer and observe window
+        run: xvfb-run -a python3 hybrid/runtime_probe.py --runtime wine --output runtime-result
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: official-launcher-wine-baseline
+          path: runtime-result/result.json
+          if-no-files-found: warn
