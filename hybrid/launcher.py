@@ -21,7 +21,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = "2.0.0-alpha.11"
+VERSION = "2.0.0-alpha.12"
 RECOMMENDED_GE = "GE-Proton11-17"
 GE_ARCHIVE_ROOT = RECOMMENDED_GE + "-x86_64"
 GE_ARCHIVE_URL = "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-17/GE-Proton11-17-x86_64.tar.gz"
@@ -395,11 +395,19 @@ class Manager:
         if self.settings["launcher"]:
             candidate = Path(self.settings["launcher"]).expanduser().resolve()
             if candidate.is_relative_to(drive.resolve()) and candidate.is_file():
-                return candidate
+                try:
+                    check_pe(candidate)
+                    return candidate
+                except (OSError, ValueError):
+                    pass
         for folder in ("Program Files (x86)", "Program Files"):
             candidate = drive / folder / "Firestorm Launcher" / "FirestormLauncher.exe"
             if candidate.is_file() and candidate.resolve().is_relative_to(drive.resolve()):
-                return candidate
+                try:
+                    check_pe(candidate)
+                    return candidate
+                except (OSError, ValueError):
+                    pass
         # Search only application locations, never the game library or mapped host drives.
         roots = [drive / "Program Files", drive / "Program Files (x86)"]
         users = drive / "users"
@@ -535,14 +543,25 @@ class Manager:
                                     cwd=cwd, stdout=handle,
                                     stderr=subprocess.STDOUT, check=False)
         if result.returncode:
-            raise RuntimeError(f"UMU exited with {result.returncode}. Review {log}")
+            with log.open("rb") as handle:
+                handle.seek(max(0, log.stat().st_size - 65536))
+                tail = handle.read().decode("utf-8", errors="replace").casefold()
+            detail = ""
+            if "bwrap:" in tail and ("permission denied" in tail or "operation not permitted" in tail):
+                detail = " Linux container namespace setup failed. Prefer your distribution UMU package and supported sandbox policy; do not disable security globally."
+            raise RuntimeError(f"UMU exited with {result.returncode}.{detail} Review {log}")
         emit("UMU session finished. Log: " + str(log))
 
-    def install(self, local=None, emit=print, passive=False, prepare=True, silent=False, acquire=True):
+    def install(self, local=None, emit=print, passive=False, prepare=True, silent=False, acquire=True, reinstall=False):
         with self.locked():
             self.runner()
             if passive and silent:
                 raise ValueError("Choose only one installer mode.")
+            if not reinstall and local is None and self.launcher():
+                if prepare:
+                    self._prepare_webview_locked(emit)
+                emit("Official launcher already installed. Use Open official launcher for its built-in updates, or explicit reinstall for recovery.")
+                return
             if prepare:
                 if self.settings["proton"] == "GE-Proton":
                     candidate = self.recommended_runner()
@@ -756,6 +775,10 @@ def gui(manager, smoke=False):
                 events.put(("done", ""))
         threading.Thread(target=work, daemon=False).start()
     def install_official(local=None):
+        if local is None and manager.launcher():
+            if messagebox.askyesno("Official launcher already installed", "Open the existing official launcher instead? It manages its own updates. For explicit reinstall choose Local installer."):
+                start(manager.launch)
+            return
         if messagebox.askyesno("Install official Firestorm", "Prepare the tested GE-Proton runner (if automatic selection is enabled), Microsoft WebView2, and the official Firestorm launcher? Downloads are from GitHub, Microsoft and Firestorm."):
             start(lambda emit: manager.install(local, emit, silent=True))
     def local():
@@ -888,6 +911,7 @@ def main():
     modes.add_argument("--passive", action="store_true", help="Tauri NSIS passive install with progress window.")
     modes.add_argument("--interactive", action="store_true", help="Show the official installer wizard.")
     install.add_argument("--no-proton-download", action="store_true", help="Use the selected runner without acquiring the pinned version.")
+    install.add_argument("--reinstall", action="store_true", help="Explicitly rerun the official installer even when installed.")
     install.add_argument("--skip-webview", action="store_true", help="Diagnostic only: do not prepare WebView2.")
     commands.add_parser("launch")
     commands.add_parser("runners")
@@ -947,7 +971,8 @@ def main():
             print(json.dumps(manager.status(), indent=2))
         elif args.command == "install":
             manager.install(args.file, passive=args.passive, prepare=not args.skip_webview,
-                            silent=not (args.passive or args.interactive), acquire=not args.no_proton_download)
+                            silent=not (args.passive or args.interactive), acquire=not args.no_proton_download,
+                            reinstall=args.reinstall)
         elif args.command == "launch":
             manager.launch()
         elif args.command == "select":
