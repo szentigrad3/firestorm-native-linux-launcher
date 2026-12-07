@@ -1,50 +1,55 @@
-# Firestorm Native Linux Launcher
+# Firestorm Native Linux Launcher 2.0
 
-A native **Linux** launcher for the [Firestorm](https://firestorm-servers.com) World of Warcraft private server — *The War Within* (Dornogal). Install, update, manage addons, and launch the game without the Windows launcher or a Windows VM.
+Unofficial Linux integration for the original Windows [Firestorm launcher](https://firestorm-servers.com). Version 2 uses the genuine launcher inside a managed UMU/GE-Proton environment rather than recreating its account, expansion and update interfaces.
 
-> **Unofficial — community-made.** Not affiliated with, endorsed by, or supported by Firestorm or Blizzard Entertainment. It talks only to Firestorm's **public** launcher API using **your own account**, and you sign in to the game with **your own password** at the normal in-game login screen. It ships no game files and no Firestorm/Blizzard artwork. **Use at your own risk.**
+**Status: 2.0.0 release preparation; not yet published.** Alpha 16 has been confirmed working by the maintainer on CachyOS, including World of Warcraft gameplay. The known-working build is preserved on [fallback-v2-alpha16](https://github.com/szentigrad3/firestorm-native-linux-launcher/tree/fallback-v2-alpha16). The simplified RC2 startup and installer were also confirmed on CachyOS; the exact tested source is retained on [fallback-v2-rc2](https://github.com/szentigrad3/firestorm-native-linux-launcher/tree/fallback-v2-rc2). Legacy 1.0.1 releases remain available and unchanged.
 
-## Download
+## Installation
 
-Grab the latest `.AppImage` from the [**Releases**](https://github.com/szentigrad3/firestorm-native-linux-launcher/releases) page, then:
+Development builds are available from [GitHub Actions](https://github.com/szentigrad3/firestorm-native-linux-launcher/actions) (GitHub sign-in may be required). Public releases, when published, are on the [Releases page](https://github.com/szentigrad3/firestorm-native-linux-launcher/releases).
 
-```bash
-chmod +x firestorm-native-linux-launcher-*.AppImage
-./firestorm-native-linux-launcher-*.AppImage
-```
+Three packaging formats share the same installer and managed data:
+
+- Single-file Python archive: run `python3 firestorm-linux-2.0.0.pyz`.
+- Standard tar.gz: extract it and run `sh install.sh`.
+- x86-64 AppImage: make executable and run it, or set `APPIMAGE_EXTRACT_AND_RUN=1` to avoid FUSE.
+
+Verify the accompanying SHA-256 checksum before running downloaded packages. All three install the user-local Linux wrapper. They do not bundle the proprietary launcher, game files, or Proton.
 
 ## Requirements
 
-- A **Proton/Wine runner** — [`umu-run`](https://github.com/Open-Wine-Components/umu-launcher) (recommended) or `wine`. This is the one thing that can't be bundled.
-- A modern 64-bit distro (glibc ≥ 2.36).
-- **~111 GB** free disk for the TWW client.
+- Modern x86-64 Linux distribution with working graphics drivers and Vulkan for normal Proton gameplay.
+- Python 3.10+ with current security fixes and Tkinter, including for the thin AppImage.
+- Distribution-provided UMU recommended. A supported user-local UMU fallback is available where host namespace policy permits.
+- Storage for the compatibility environment and your selected game expansion.
 
-The AppImage bundles its own WebKitGTK (for the sign-in window), so you only need a runner.
-
-## Features
-
-- **Sign in** with the real Cloudflare Turnstile, in a native window
-- **Install / update / verify / repair** the client — parallel, resumable, hash-checked downloads
-- **Addon catalog** — browse, install, and update addons in one click
-- **Live news, realm status, and online players**
-- Launches via `umu-run`/Proton — pick your Proton build in Settings
-- **Manual in-game login** — your account is pre-filled; just type your password
+CachyOS/Arch users can install prerequisites with `sudo pacman -Syu --needed python tk umu-launcher` where those packages are available. The wrapper itself never invokes sudo.
 
 ## First run
 
-1. Settings → Game settings: set your install folder (or use Install/Repair to download fresh).
-2. Sign in.
-3. Press **Play** — the game opens at the WoW login screen with your account filled in; type your password.
+Open **Firestorm (Play)**. On a new installation, the settings window offers setup for confirmation. The wrapper prepares GE-Proton11-17 and Microsoft WebView2, then installs the official launcher. Sign in and select your expansion within Firestorm itself.
 
-## Addons
+On subsequent runs, **Firestorm (Play)** opens the official launcher without creating a Linux settings window. Open **Firestorm Linux Settings** only for compatibility changes or recovery. The optional controlled-launch command retains the visible/minimized session controller when required. Add the stable executable `~/.local/share/firestorm-hybrid-app/firestorm-play` to Steam manually as a non-Steam game, without forcing Steam compatibility.
 
-Browse and install addons from the full CurseForge catalog — no setup or API key needed; it works out of the box. (Optional: power users can set their own free [CurseForge API key](https://console.curseforge.com/) in **Settings → Addons** to use their own request quota.)
+## Existing installations and migration
 
-## Notes
+Version 2 uses a separate managed prefix at `~/.local/share/firestorm-hybrid/prefix` by default. It does not automatically import credentials, delete or overwrite version 1 prefixes, or move game files. To reuse a game, select **Link existing game** in the native setup UI, then locate the mapped Windows drive in the matching expansion within the official launcher. Keep backups of settings and addons; official repair or patching can modify game files.
 
-- This is the launcher only — it downloads the game from Firestorm's own CDN. No game files are distributed here.
-- Firestorm officially supports Windows only; this is a community tool to make their game playable natively on Linux.
+For existing 2.0 alpha and release-candidate users, close Firestorm before upgrading. Installing the newer wrapper preserves saved Proton settings, WebView profile, linked drives, game files, and prefix. Do not reinstall the Windows launcher merely to update the Linux wrapper.
+
+## Troubleshooting
+
+- Blank window: close the active session, use **Safe launch**, or check the installation status if the launcher has not yet been installed. X11 and OpenGL recovery are optional; OpenGL recovery affects the full session and is not recommended for gameplay.
+- Frozen window: if launched from Settings or controlled-launch, restore the controller and use **Stop active session** with confirmation. A normal windowless Play session has no GUI stop button; close the official window normally or use the desktop window manager for a freeze. A separately opened settings window does not control an existing session.
+- Diagnostics: use **Export diagnostics** for a limited report. Review local raw logs for personal data before sharing.
+- Updates: **Firestorm Linux Updates** handles the wrapper, while the genuine Firestorm program handles its own launcher and game updates.
+
+## Validation and limitations
+
+Automated checks cover package reproducibility, installer/upgrade/rollback behavior, prefix preservation, desktop shortcuts, process recovery, and real graphical controller smoke tests. AppImage installation and upgrade passed in extract-and-run mode. Alpha 16 official dashboard and gameplay, and RC2 installation and direct startup, are maintainer-confirmed on CachyOS. Real Steam-client launching, official launcher self-update, game patching, other distributions and native FUSE mounting are not yet independently verified. The v1 native addon catalogue is not reproduced by the hybrid wrapper; availability of equivalent features depends on the official launcher.
+
+See [release notes](RELEASE_NOTES_2.0.0.md) and [hybrid/README.md](hybrid/README.md) for technical commands and historical development notes.
 
 ## Disclaimer
 
-Unofficial. Not affiliated with or endorsed by Firestorm or Blizzard Entertainment. "World of Warcraft" and related marks belong to their respective owners. Provided as-is, with no warranty. Use at your own risk.
+Unofficial community project, not affiliated with or endorsed by Firestorm or Blizzard Entertainment. No game files or proprietary artwork distributed. Wine is not a security sandbox. Use at your own risk.

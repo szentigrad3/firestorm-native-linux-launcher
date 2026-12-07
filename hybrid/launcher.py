@@ -1,0 +1,1251 @@
+#!/usr/bin/env python3
+"""Firestorm Linux hybrid launcher - experimental compatibility frontend."""
+import argparse
+import contextlib
+import datetime
+import platform
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import shutil
+import shlex
+import signal
+import subprocess
+import sys
+import tempfile
+import tarfile
+import threading
+import urllib.parse
+import urllib.request
+import webbrowser
+
+VERSION = "2.0.0"
+RECOMMENDED_GE = "GE-Proton11-17"
+GE_ARCHIVE_ROOT = RECOMMENDED_GE + "-x86_64"
+GE_ARCHIVE_URL = "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-17/GE-Proton11-17-x86_64.tar.gz"
+GE_ARCHIVE_SHA256 = "2ea856b78585da26858095001c2f41daae4b418c024d26aa752e7b260fe94c78"
+GE_ARCHIVE_BYTES = 598770705
+DOWNLOAD_PAGE = "https://firestorm-servers.com/en/welcome/play"
+INSTALLER_URL = "https://app-cdn.firestorm-servers.com/launcher-tauri/Firestorm%20Launcher%20Setup.exe"
+WEBVIEW_INSTALLER_URL = "https://go.microsoft.com/fwlink/?linkid=2124701"
+LAUNCHER_NAMES = {"firestormlauncher.exe", "firestorm launcher.exe", "firestorm-launcher.exe"}
+COMPONENTS = {"webview2", "vcrun2022", "corefonts", "d3dcompiler_47"}
+RELEASE_API = "https://api.github.com/repos/szentigrad3/firestorm-native-linux-launcher/releases?per_page=50"
+RELEASE_PAGE = "https://github.com/szentigrad3/firestorm-native-linux-launcher/releases"
+MAX_INSTALLER = 512 * 1024 * 1024
+
+def data_root():
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "firestorm-hybrid"
+
+def check_pe(path):
+    with path.open("rb") as handle:
+        header = handle.read(64)
+        if len(header) != 64 or header[:2] != b"MZ":
+            raise ValueError("Not a Windows executable; download the installer from Firestorm.")
+        offset = int.from_bytes(header[60:64], "little")
+        if offset < 64 or offset > 16 * 1024 * 1024:
+            raise ValueError("Invalid executable header.")
+        handle.seek(offset)
+        if handle.read(4) != b"PE\0\0":
+            raise ValueError("Invalid Windows PE signature.")
+
+GAME_EXES = {"wow.exe", "wow-64.exe", "wowretail.exe", "wowclassic.exe", "wowclassic-64.exe"}
+
+def game_folder(path):
+    path = Path(path).expanduser().resolve()
+    if not path.is_dir():
+        return False
+    try:
+        return any(p.is_file() and p.name.casefold() in GAME_EXES for p in path.iterdir())
+    except OSError:
+        return False
+
+def desktop_arg(value):
+    # Desktop Entry Exec quoting is not shell quoting.
+    if any(c in value for c in "\n\r\x00"):
+        raise ValueError("Invalid desktop shortcut path.")
+    value = value.replace("%", "%%")
+    special = {chr(92), chr(34), chr(36), chr(96)}
+    value = "".join((chr(92) + c) if c in special else c for c in value)
+    return ('"' + value + '"').replace("\\", "\\\\")
+
+
+def gpu_inventory(root=Path("/sys/class/drm")):
+    vendors = {"0x1002": "AMD", "0x10de": "NVIDIA", "0x8086": "Intel"}
+    results = []
+    for card in sorted(root.glob("card*")):
+        if not card.name[4:].isdigit():
+            continue
+        try:
+            vendor = (card / "device/vendor").read_text().strip().lower()
+            device = (card / "device/device").read_text().strip()
+            driver = card / "device/driver"
+            results.append({"card": card.name, "vendor": vendors.get(vendor, vendor),
+                            "device": device, "driver": driver.resolve().name if driver.exists() else ""})
+        except OSError:
+            continue
+    return results
+
+def distro_id(path=Path("/etc/os-release")):
+    try:
+        for line in path.read_text().splitlines():
+            if line.startswith("ID="):
+                return line[3:].strip().strip('"').lower()
+    except OSError:
+        pass
+    return "unknown"
+
+def dependency_guidance(distro):
+    if distro in {"arch", "cachyos", "endeavouros", "manjaro"}:
+        return "Arch family: check python, tk, umu-launcher, gamemode, mangohud, gamescope and vulkan-tools in your package manager. Avoid partial upgrades."
+    if distro in {"fedora", "nobara", "bazzite"}:
+        return "Fedora family: check python3, python3-tkinter, umu-launcher, gamemode and vulkan-tools. Immutable systems may need a different installation method."
+    if distro in {"ubuntu", "debian", "linuxmint", "pop"}:
+        return "Debian family: check python3, python3-tk, gamemode and vulkan-tools. Install UMU using its upstream distribution instructions if unavailable."
+    return "Install Python 3.10+, Tkinter and umu-run using your distribution or upstream instructions."
+
+def version_key(value):
+    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+))?", value)
+    if not match:
+        return None
+    major, minor, patch, stage, number = match.groups()
+    return (int(major), int(minor), int(patch), {"alpha": 0, "beta": 1, "rc": 2, None: 3}[stage], int(number or 0))
+
+def find_update(releases, current=VERSION, preview=False):
+    current_key = version_key(current)
+    if current_key is None or not isinstance(releases, list):
+        raise ValueError("Invalid version or release list.")
+    candidates = []
+    for release in releases:
+        if not isinstance(release, dict) or release.get("draft"):
+            continue
+        tag = release.get("tag_name")
+        key = version_key(tag) if isinstance(tag, str) else None
+        if key is None or key <= current_key or (not preview and (release.get("prerelease") or key[3] < 3)):
+            continue
+        expected = "firestorm-hybrid-" + tag.removeprefix("v") + ".tar.gz"
+        assets = {a.get("name") for a in release.get("assets", []) if isinstance(a, dict)}
+        if expected not in assets or expected + ".sha256" not in assets:
+            continue
+        candidates.append((key, tag, expected))
+    if not candidates:
+        return None
+    _, tag, asset = max(candidates)
+    return {"version": tag, "asset": asset, "page": RELEASE_PAGE + "/tag/" + tag}
+
+def extract_proton(archive, destination):
+    # Python's backported data filter rejects escaping links, special devices,
+    # absolute paths and dangerous permission bits. Never fall back to extractall.
+    if not hasattr(tarfile, "data_filter"):
+        raise RuntimeError("Update Python to a security-patched version with tarfile.data_filter.")
+    with tarfile.open(archive, "r:gz") as tar:
+        count = size = 0
+        for entry in tar:
+            count += 1
+            size += entry.size
+            parts = Path(entry.name).parts
+            if count > 250000 or size > 8 * 1024**3:
+                raise ValueError("Proton archive exceeds extraction limits.")
+            if not parts or parts[0] != GE_ARCHIVE_ROOT or ".." in parts:
+                raise ValueError("Unexpected Proton archive path.")
+        tar.extractall(destination, filter="data")
+    runner = destination / GE_ARCHIVE_ROOT
+    proton = runner / "proton"
+    if not proton.is_file() or not os.access(proton, os.X_OK) or not proton.resolve().is_relative_to(runner.resolve()):
+        raise ValueError("Extracted archive has no usable Proton entry point.")
+    return runner
+
+class HTTPSOnly(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme.lower() != "https":
+            raise ValueError("Refusing non-HTTPS installer redirect.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+class Manager:
+    def __init__(self, root=None):
+        self.root = Path(root or data_root()).expanduser().resolve()
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._session_guard = threading.Lock()
+        self._session_process = None
+        self._stop_requested = threading.Event()
+        self.interactive_sessions = False
+        self.prefix = self.root / "prefix"
+        self.config = self.root / "settings.json"
+        self.logdir = self.root / "logs"
+        self.logdir.mkdir(mode=0o700, exist_ok=True)
+        self.settings = {"proton": "GE-Proton", "launcher": "", "webview": "software", "gamemode": "off", "mangohud": "off", "gamescope": "off", "resolution": "1920x1080"}
+        if self.config.exists():
+            loaded = json.loads(self.config.read_text())
+            if not isinstance(loaded, dict):
+                raise ValueError("Invalid settings file.")
+            for key in self.settings:
+                if key in loaded:
+                    if not isinstance(loaded[key], str):
+                        raise ValueError("Invalid settings value: " + key)
+                    self.settings[key] = loaded[key]
+
+    @contextlib.contextmanager
+    def locked(self):
+        with (self.root / "session.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise RuntimeError("Another managed Firestorm session is running.") from exc
+            yield
+
+    def save(self):
+        fd, tmp = tempfile.mkstemp(dir=self.root)
+        try:
+            with os.fdopen(fd, "w") as handle:
+                json.dump(self.settings, handle, indent=2)
+            os.replace(tmp, self.config)
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+
+    def runner(self):
+        path = shutil.which("umu-run")
+        if not path:
+            raise RuntimeError("umu-run is missing. Install umu-launcher using your distribution package manager.")
+        return path
+
+    def environment(self, performance=True):
+        env = dict(os.environ)
+        for key in ("WINEPREFIX", "WINEARCH", "WINEDLLOVERRIDES", "WINELOADER",
+                    "WINESERVER", "STEAM_COMPAT_DATA_PATH", "STEAM_COMPAT_CLIENT_INSTALL_PATH",
+                    "PROTONPATH", "PROTON_VERB", "GAMEID", "STORE", "UMU_NO_PROTON",
+                    "LD_PRELOAD", "LD_LIBRARY_PATH"):
+            env.pop(key, None)
+        env.update(WINEPREFIX=str(self.prefix), GAMEID="umu-default",
+                   PROTON_VERB="waitforexitandrun")
+        if self.settings["proton"].strip():
+            env["PROTONPATH"] = os.path.expanduser(self.settings["proton"].strip())
+        # Never disable browser sandboxing or certificate verification.
+        env.pop("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", None)
+        env.pop("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", None)
+        # Preserve the user-confirmed software profile and display environment.
+        # Explicit X11 recovery is available when an XWayland display exists.
+        env.pop("PROTON_USE_WINED3D", None)
+        if self.settings["webview"] == "x11" and env.get("DISPLAY"):
+            for key in ("PROTON_ENABLE_WAYLAND", "PROTON_USE_WAYLAND"):
+                env.pop(key, None)
+            env.pop("WAYLAND_DISPLAY", None)
+        if self.settings["webview"] in ("software", "opengl", "x11"):
+            env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "--disable-gpu"
+        if self.settings["webview"] == "opengl":
+            env["PROTON_USE_WINED3D"] = "1"
+        if self.settings["webview"] == "debug":
+            env["UMU_LOG"] = "debug"
+            env["PROTON_LOG"] = "1"
+            env["PROTON_LOG_DIR"] = str(self.logdir)
+        if performance and self.settings["mangohud"] == "on":
+            env["MANGOHUD"] = "1"
+        else:
+            env.pop("MANGOHUD", None)
+        return env
+
+    def discover_games(self, roots=None):
+        if roots is None:
+            roots = [Path.home() / "Games", Path.home() / "games",
+                     self.prefix / "drive_c/Games",
+                     Path.home() / "Games/firestorm-native-prefix/drive_c/Games"]
+        found = set()
+        for root in roots:
+            root = Path(root).expanduser().resolve()
+            if not root.is_dir():
+                continue
+            count = 0
+            for directory, dirs, files in os.walk(root, followlinks=False):
+                count += 1
+                if count > 3000:
+                    break
+                dirs[:] = sorted(d for d in dirs if d.casefold() not in
+                    {"data", "cache", "interface", "wtf", "logs", ".git", "screenshots"}
+                    and not (Path(directory) / d).is_symlink())
+                if len(Path(directory).relative_to(root).parts) >= 3:
+                    dirs[:] = []
+                if any(name.casefold() in GAME_EXES for name in files) and game_folder(directory):
+                    found.add(str(Path(directory).resolve()))
+                    dirs[:] = []
+        return sorted(found)
+
+    def link_game(self, path):
+        target = Path(path).expanduser().resolve()
+        if not game_folder(target):
+            raise ValueError("Choose an existing WoW folder containing a recognised game executable.")
+        with self.locked():
+            dos = self.prefix / "dosdevices"
+            if not (self.prefix / "drive_c").is_dir() or not dos.is_dir():
+                raise RuntimeError("Install or initialise the official launcher first.")
+            for letter in "fghijklmnopqrstuvwxy":
+                drive = dos / (letter + ":")
+                if drive.is_symlink() and drive.resolve() == target:
+                    return letter.upper() + ":\\"
+            for letter in "fghijklmnopqrstuvwxy":
+                drive = dos / (letter + ":")
+                if os.path.lexists(drive) or os.path.lexists(dos / (letter + "::")):
+                    continue
+                try:
+                    drive.symlink_to(target, target_is_directory=True)
+                except FileExistsError:
+                    continue
+                return letter.upper() + ":\\"
+            raise RuntimeError("No unused drive letters available.")
+
+    def steam_entry(self):
+        """Stable native executable for Steam's Add a Non-Steam Game dialog.
+        Never write Steam's shortcuts.vdf or use a second Proton wrapper.
+        """
+        bootstrap = Path(__file__).resolve().with_name("setup_runtime.py")
+        if not bootstrap.is_file():
+            raise RuntimeError("Install the full Firestorm Linux wrapper first.")
+        data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+        directory = data / "firestorm-hybrid-app"
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        target = directory / "firestorm-play"
+        command = " ".join(shlex.quote(p) for p in
+                           (sys.executable, str(bootstrap), "start", "quick-launch"))
+        script = "#!/bin/sh\nexec " + command + ' "$@"\n'
+        fd, tmp = tempfile.mkstemp(prefix=".steam-entry-", dir=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(script)
+            os.chmod(tmp, 0o755)
+            os.replace(tmp, target)
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+        return target
+
+    def create_shortcut(self):
+        applications = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "applications"
+        applications.mkdir(parents=True, exist_ok=True)
+        target = applications / "firestorm-hybrid.desktop"
+        launcher = Path(__file__).resolve()
+        bootstrap = launcher.with_name("setup_runtime.py")
+        args = (sys.executable, str(bootstrap), "start", "gui") if bootstrap.is_file() else (sys.executable, str(launcher), "gui")
+        command = " ".join(desktop_arg(p) for p in args)
+        contents = "[Desktop Entry]\nType=Application\nName=Firestorm Linux Settings\nExec=" + command + "\nIcon=applications-games\nTerminal=false\nCategories=Game;\n"
+        # Write only this application's own shortcut, without touching Steam or other launchers.
+        fd, tmp = tempfile.mkstemp(dir=applications)
+        try:
+            with os.fdopen(fd, "w") as handle:
+                handle.write(contents)
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, target)
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+        if bootstrap.is_file():
+            self.steam_entry()
+            direct = applications / "firestorm-hybrid-play.desktop"
+            command = " ".join(desktop_arg(p) for p in (sys.executable, str(bootstrap), "start", "quick-launch"))
+            contents = "[Desktop Entry]\nType=Application\nName=Firestorm (Play)\nExec=" + command + "\nIcon=applications-games\nTerminal=false\nCategories=Game;\n"
+            fd, tmp = tempfile.mkstemp(dir=applications)
+            try:
+                with os.fdopen(fd, "w") as handle:
+                    handle.write(contents)
+                os.chmod(tmp, 0o644)
+                os.replace(tmp, direct)
+            finally:
+                Path(tmp).unlink(missing_ok=True)
+        return target
+
+    def installed_runners(self):
+        xdg = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+        roots = [self.root / "runners", xdg / "Steam/compatibilitytools.d", xdg / "umu/compatibilitytools",Path.home() / ".local/share/Steam/compatibilitytools.d",
+                 Path.home() / ".steam/root/compatibilitytools.d",
+                 Path.home() / ".local/share/umu/compatibilitytools",
+                 Path.home() / ".local/share/lutris/runners/proton",
+                 Path("/usr/share/steam/compatibilitytools.d")]
+        found = set()
+        for root in roots:
+            if root.is_dir():
+                for candidate in root.iterdir():
+                    if (candidate / "proton").is_file():
+                        found.add(str(candidate.resolve()))
+        return sorted(found)
+
+    def webview_inventory(self):
+        drive = self.prefix / "drive_c"
+        roots = [drive / "Program Files (x86)/Microsoft/EdgeWebView/Application",
+                 drive / "Program Files/Microsoft/EdgeWebView/Application"]
+        users = drive / "users"
+        if users.is_dir():
+            roots.extend(user / "AppData/Local/Microsoft/EdgeWebView/Application" for user in users.iterdir())
+        versions = set()
+        for root in roots:
+            if not root.is_dir() or not root.resolve().is_relative_to(drive.resolve()):
+                continue
+            for folder in root.iterdir():
+                if not re.fullmatch(r"\d+(?:\.\d+){3}", folder.name):
+                    continue
+                exe = folder / "msedgewebview2.exe"
+                if exe.resolve().is_relative_to(drive.resolve()):
+                    try:
+                        check_pe(exe)
+                        versions.add(folder.name)
+                    except (OSError, ValueError):
+                        pass
+        return sorted(versions, key=lambda v: tuple(map(int, v.split("."))))
+
+    def recommended_runner(self):
+        for path in self.installed_runners():
+            if Path(path).name in {RECOMMENDED_GE, RECOMMENDED_GE + "-x86_64"}:
+                return path
+        return None
+
+    def acquire_recommended(self, emit=print):
+        with self.locked():
+            path = self._acquire_recommended_locked(emit)
+            self.settings["proton"] = path
+            self.save()
+            return path
+
+    def _acquire_recommended_locked(self, emit=print):
+        existing = self.recommended_runner()
+        if existing:
+            return existing
+        if platform.machine() not in ("x86_64", "AMD64"):
+            raise RuntimeError("Automatic pinned Proton acquisition supports x86-64 only.")
+        runners = self.root / "runners"
+        runners.mkdir(mode=0o700, exist_ok=True)
+        target = runners / GE_ARCHIVE_ROOT
+        if target.exists() or target.is_symlink():
+            raise RuntimeError("Incomplete managed Proton directory exists; inspect it before retrying.")
+        if shutil.disk_usage(runners).free < 8 * 1024**3:
+            raise RuntimeError("At least 8 GiB free is required to prepare the compatibility runtime.")
+        emit("Downloading pinned " + RECOMMENDED_GE + " (~600 MB) from upstream...")
+        with tempfile.TemporaryDirectory(prefix=".proton-", dir=runners) as tmp:
+            stage = Path(tmp)
+            archive = stage / "runner.tar.gz"
+            req = urllib.request.Request(GE_ARCHIVE_URL, headers={"User-Agent": "FirestormHybrid/" + VERSION})
+            digest = hashlib.sha256()
+            total = 0
+            checkpoint = 0
+            with urllib.request.build_opener(HTTPSOnly()).open(req, timeout=60) as response, archive.open("xb") as out:
+                while True:
+                    chunk = response.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > GE_ARCHIVE_BYTES:
+                        raise ValueError("Unexpected Proton archive length.")
+                    digest.update(chunk)
+                    out.write(chunk)
+                    if total - checkpoint >= 64 * 1024**2:
+                        emit(f"Proton download: {total // 1024**2} / {GE_ARCHIVE_BYTES // 1024**2} MiB")
+                        checkpoint = total
+            if total != GE_ARCHIVE_BYTES or digest.hexdigest() != GE_ARCHIVE_SHA256:
+                raise ValueError("Proton archive failed pinned size/SHA-256 verification.")
+            emit("Checksum verified; extracting Proton...")
+            extracted = extract_proton(archive, stage)
+            extracted.rename(target)
+        emit("Pinned Proton installed.")
+        return str(target)
+
+    def launcher(self):
+        drive = self.prefix / "drive_c"
+        if self.settings["launcher"]:
+            candidate = Path(self.settings["launcher"]).expanduser().resolve()
+            if candidate.is_relative_to(drive.resolve()) and candidate.is_file():
+                try:
+                    check_pe(candidate)
+                    return candidate
+                except (OSError, ValueError):
+                    pass
+        for folder in ("Program Files (x86)", "Program Files"):
+            candidate = drive / folder / "Firestorm Launcher" / "FirestormLauncher.exe"
+            if candidate.is_file() and candidate.resolve().is_relative_to(drive.resolve()):
+                try:
+                    check_pe(candidate)
+                    return candidate
+                except (OSError, ValueError):
+                    pass
+        # Search only application locations, never the game library or mapped host drives.
+        roots = [drive / "Program Files", drive / "Program Files (x86)"]
+        users = drive / "users"
+        if users.is_dir():
+            for user in users.iterdir():
+                roots.append(user / "AppData/Local/Programs")
+                roots.append(user / "AppData/Local/Firestorm Launcher")
+                local = user / "AppData/Local"
+                if local.is_dir() and local.resolve().is_relative_to(drive.resolve()):
+                    roots.extend(folder for folder in local.iterdir()
+                                 if folder.is_dir() and "firestorm" in folder.name.casefold())
+        found = set()
+        for root in roots:
+            if not root.is_dir() or not root.resolve().is_relative_to(drive.resolve()):
+                continue
+            for directory, dirs, files in os.walk(root, followlinks=False):
+                relative = Path(directory).relative_to(root)
+                if len(relative.parts) >= 5:
+                    dirs[:] = []
+                for name in files:
+                    if name.casefold() in LAUNCHER_NAMES:
+                        candidate = (Path(directory) / name).resolve()
+                        if candidate.is_relative_to(drive.resolve()):
+                            try:
+                                check_pe(candidate)
+                                found.add(candidate)
+                            except (OSError, ValueError):
+                                pass
+        # Ambiguous installs need an explicit selection; do not guess.
+        return next(iter(found)) if len(found) == 1 else None
+
+    def select_launcher(self, path):
+        candidate = Path(path).expanduser().resolve()
+        if not candidate.is_relative_to((self.prefix / "drive_c").resolve()):
+            raise ValueError("Select the installed launcher inside the managed prefix.")
+        check_pe(candidate)
+        self.settings["launcher"] = str(candidate)
+        self.save()
+
+    def download(self, emit=print):
+        return self.download_exe(INSTALLER_URL, "FirestormLauncherSetup.exe", emit)
+
+    def download_exe(self, url, filename, emit=print):
+        if filename not in {"FirestormLauncherSetup.exe", "MicrosoftEdgeWebView2RuntimeInstallerX64.exe"} or url not in {INSTALLER_URL, WEBVIEW_INSTALLER_URL}:
+            raise ValueError("Unsupported official installer source.")
+        target = self.root / filename
+        opener = urllib.request.build_opener(HTTPSOnly())
+        req = urllib.request.Request(url, headers={"User-Agent": "FirestormHybrid/" + VERSION})
+        fd, name = tempfile.mkstemp(prefix="installer-", suffix=".part", dir=self.root)
+        partial = Path(name)
+        digest = hashlib.sha256()
+        try:
+            with os.fdopen(fd, "wb") as out, opener.open(req, timeout=60) as response:
+                if urllib.parse.urlsplit(response.geturl()).scheme.lower() != "https":
+                    raise ValueError("Insecure installer URL.")
+                total = 0
+                emit("Downloading official installer...")
+                while True:
+                    chunk = response.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > MAX_INSTALLER:
+                        raise ValueError("Installer exceeded size limit.")
+                    out.write(chunk)
+                    digest.update(chunk)
+                length = response.headers.get("Content-Length")
+                if length is not None and total != int(length):
+                    raise ValueError("Incomplete installer download.")
+            check_pe(partial)
+            os.replace(partial, target)
+            emit("Installer SHA-256 (record only, not publisher verification): " + digest.hexdigest())
+            return target
+        finally:
+            partial.unlink(missing_ok=True)
+
+    def prepare_webview(self, emit=print):
+        with self.locked():
+            self._prepare_webview_locked(emit)
+
+    def _prepare_webview_locked(self, emit=print):
+        self.runner()
+        if self.webview_inventory():
+            emit("WebView2 executable already detected; installation skipped.")
+            return
+        if platform.machine() not in ("x86_64", "AMD64"):
+            raise RuntimeError("Offline WebView2 preparation currently supports x86-64 only.")
+        installer = self.download_exe(WEBVIEW_INSTALLER_URL,
+                                      "MicrosoftEdgeWebView2RuntimeInstallerX64.exe", emit)
+        self.prefix.mkdir(mode=0o700, exist_ok=True)
+        self.run_command([str(installer), "/silent", "/install"], installer.parent, emit)
+        versions = self.webview_inventory()
+        if not versions:
+            raise RuntimeError("Microsoft installer exited but WebView2 was not detected.")
+        emit("Detected WebView2: " + ", ".join(versions))
+
+    def repair_component(self, component, emit=print):
+        if component not in COMPONENTS:
+            raise ValueError("Unsupported compatibility component.")
+        with self.locked():
+            self.prefix.mkdir(mode=0o700, exist_ok=True)
+            self.run_command(["winetricks", component], self.root, emit)
+
+    def run(self, executable, emit=print, performance=True):
+        executable = Path(executable).expanduser().resolve()
+        check_pe(executable)
+        self.prefix.mkdir(mode=0o700, exist_ok=True)
+        self.run_command([str(executable)], executable.parent, emit, performance=performance)
+
+    def session_active(self):
+        with self._session_guard:
+            return self._session_process is not None and self._session_process.poll() is None
+
+    def request_session_stop(self):
+        """Signal only the live child group created by this Manager instance."""
+        with self._session_guard:
+            proc = self._session_process
+            if proc is None or proc.poll() is not None:
+                return False
+            self._stop_requested.set()
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            return True
+
+    def _run_interactive(self, command, env, cwd, handle):
+        # A dedicated process group never includes the desktop or other games.
+        # Keep the session lock held until the owned UMU process has exited.
+        with self._session_guard:
+            self._stop_requested.clear()
+            proc = subprocess.Popen(command, env=env, cwd=cwd, stdout=handle,
+                                    stderr=subprocess.STDOUT, start_new_session=True)
+            self._session_process = proc
+        try:
+            while True:
+                try:
+                    code = proc.wait(timeout=0.5)
+                    break
+                except subprocess.TimeoutExpired:
+                    if self._stop_requested.is_set():
+                        try:
+                            code = proc.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            with self._session_guard:
+                                if proc.poll() is None:
+                                    try:
+                                        os.killpg(proc.pid, signal.SIGKILL)
+                                    except ProcessLookupError:
+                                        pass
+                            code = proc.wait()
+                        break
+            if self._stop_requested.is_set():
+                raise RuntimeError("Managed session stopped. Check the official launcher before resuming interrupted updates.")
+            return subprocess.CompletedProcess(command, code)
+        finally:
+            with self._session_guard:
+                self._session_process = None
+
+    def run_command(self, arguments, cwd, emit=print, performance=False):
+        runner = self.runner()
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        log = self.logdir / (stamp + ".log")
+        emit("Starting " + Path(arguments[0]).name + "; log: " + str(log))
+        with log.open("x", encoding="utf-8") as handle:
+            os.chmod(log, 0o600)
+            env = self.environment(performance)
+            command = [runner, *arguments]
+            if performance:
+                for setting, executable in (("gamemode", "gamemoderun"), ("mangohud", "mangohud")):
+                    if self.settings[setting] == "on":
+                        tool = shutil.which(executable)
+                        if not tool:
+                            raise RuntimeError(executable + " selected but not installed.")
+                        command.insert(0, tool)
+                if self.settings["gamescope"] == "on":
+                    tool = shutil.which("gamescope")
+                    if not tool:
+                        raise RuntimeError("Gamescope selected but not installed.")
+                    width, height = self.resolution()
+                    command = [tool, "-w", str(width), "-h", str(height), "--", *command]
+            if self.interactive_sessions:
+                result = self._run_interactive(command, env, cwd, handle)
+            else:
+                result = subprocess.run(command, env=env,
+                                        cwd=cwd, stdout=handle,
+                                        stderr=subprocess.STDOUT, check=False)
+        if result.returncode:
+            with log.open("rb") as handle:
+                handle.seek(max(0, log.stat().st_size - 65536))
+                tail = handle.read().decode("utf-8", errors="replace").casefold()
+            detail = ""
+            if "bwrap:" in tail and ("permission denied" in tail or "operation not permitted" in tail):
+                detail = " Linux container namespace setup failed. Prefer your distribution UMU package and supported sandbox policy; do not disable security globally."
+            raise RuntimeError(f"UMU exited with {result.returncode}.{detail} Review {log}")
+        emit("UMU session finished. Log: " + str(log))
+
+    def install(self, local=None, emit=print, passive=False, prepare=True, silent=False, acquire=True, reinstall=False):
+        with self.locked():
+            self.runner()
+            if passive and silent:
+                raise ValueError("Choose only one installer mode.")
+            if not reinstall and local is None and self.launcher():
+                if prepare:
+                    self._prepare_webview_locked(emit)
+                emit("Official launcher already installed. Use Open official launcher for its built-in updates, or explicit reinstall for recovery.")
+                return
+            if prepare:
+                if self.settings["proton"] == "GE-Proton":
+                    candidate = self.recommended_runner()
+                    if not candidate and acquire:
+                        candidate = self._acquire_recommended_locked(emit)
+                    if candidate:
+                        self.settings["proton"] = candidate
+                        self.save()
+                        emit("Selected tested Proton candidate: " + RECOMMENDED_GE)
+                    else:
+                        emit("Tested Proton version not installed locally; using selected UMU runner.")
+                emit("Preparing WebView2 before Firestorm installation...")
+                self._prepare_webview_locked(emit)
+            installer = Path(local) if local else self.download(emit)
+            if passive or silent:
+                installer = Path(installer).expanduser().resolve()
+                check_pe(installer)
+                self.prefix.mkdir(mode=0o700, exist_ok=True)
+                self.run_command([str(installer), "/S" if silent else "/P"], installer.parent, emit)
+            else:
+                self.run(installer, emit, performance=False)
+            if self.launcher():
+                emit("Official launcher detected.")
+            else:
+                raise RuntimeError("Installer finished, but no unambiguous launcher was detected. Select the installed EXE manually.")
+
+    def open_official(self, emit=print):
+        # Use the same production installer and preserve any existing installation.
+        if not self.launcher():
+            self.install(emit=emit, silent=True)
+        self.launch(emit)
+
+    def launch(self, emit=print):
+        with self.locked():
+            exe = self.launcher()
+            if exe is None:
+                raise RuntimeError("Install or select the official launcher first.")
+            self.run(exe, emit)
+
+    def check_updates(self, preview=False):
+        req = urllib.request.Request(RELEASE_API, headers={"User-Agent": "FirestormHybrid/" + VERSION,
+                                    "Accept": "application/vnd.github+json"})
+        with urllib.request.build_opener(HTTPSOnly()).open(req, timeout=20) as response:
+            data = response.read(2 * 1024 * 1024 + 1)
+        if len(data) > 2 * 1024 * 1024:
+            raise ValueError("Release metadata exceeded size limit.")
+        return find_update(json.loads(data), preview=preview)
+
+    def launch_safe(self, emit=print, profile="software"):
+        # Temporary recovery mode; never change persisted preferences.
+        if profile not in ("software", "opengl", "x11"):
+            raise ValueError("Unsupported recovery profile.")
+        emit("Recovery profile: " + profile + ". Close the launcher before changing modes.")
+        if profile == "x11" and not os.environ.get("DISPLAY"):
+            raise RuntimeError("X11 recovery requires an available X display.")
+        if profile == "opengl":
+            emit("OpenGL fallback affects the entire session; use normal launch for gameplay.")
+        with self.locked():
+            exe = self.launcher()
+            if exe is None:
+                raise RuntimeError("Install or select the official launcher first.")
+            previous = self.settings.copy()
+            try:
+                self.settings.update(webview=profile, gamemode="off",
+                                     mangohud="off", gamescope="off")
+                self.run(exe, emit, performance=False)
+            finally:
+                self.settings = previous
+
+    def export_diagnostics(self):
+        # Deliberately exclude logs, account data, environment, paths, and game names.
+        info = self.doctor()
+        system = info["system"]
+        report = {"version": VERSION, "distro": system["distro"],
+                  "architecture": system["architecture"], "kernel": system["kernel"],
+                  "session": system["session"], "gpus": system["gpus"],
+                  "checks": info["checks"], "launcher_detected": bool(system["launcher"]),
+                  "webview": system["webview"], "free_gib": system["free_gib"],
+                  "webview_versions": system["webview_versions"], "recommended_proton": RECOMMENDED_GE,
+                  "recommended_installed": system["recommended_installed"],
+                  "profiles": {k: self.settings[k] for k in ("gamemode", "mangohud", "gamescope")},
+                  "selected_runner_name": Path(self.settings["proton"]).name if self.settings["proton"] else "UMU default",
+                  "x11_available": bool(os.environ.get("DISPLAY")),
+                  "wayland_available": bool(os.environ.get("WAYLAND_DISPLAY")),
+                  "inherited_wayland_override": any(os.environ.get(k) for k in ("PROTON_USE_WAYLAND", "PROTON_ENABLE_WAYLAND")),
+                  "proton": "custom path" if "/" in self.settings["proton"] else
+                            ("GE-Proton" if self.settings["proton"] == "GE-Proton" else "other/default"),
+                  "note": "No raw logs or account data included; review before sharing."}
+        fd, name = tempfile.mkstemp(prefix="diagnostic-", suffix=".json", dir=self.logdir)
+        with os.fdopen(fd, "w") as handle:
+            json.dump(report, handle, indent=2)
+        return Path(name)
+
+    def resolution(self):
+        try:
+            width, height = (int(x) for x in self.settings["resolution"].lower().split("x"))
+        except (ValueError, TypeError):
+            raise ValueError("Resolution must be WIDTHxHEIGHT.")
+        if not (640 <= width <= 7680 and 480 <= height <= 4320):
+            raise ValueError("Resolution is outside the supported range.")
+        return width, height
+
+    def doctor(self):
+        info = self.status()
+        checks = []
+        for tool, required in (("umu", True), ("winetricks", False), ("vulkaninfo", False),
+                               ("gamemode", False), ("mangohud", False), ("gamescope", False)):
+            checks.append({"tool": tool, "available": bool(info[tool]), "required": required})
+        try:
+            import tkinter
+            tk = True
+        except ImportError:
+            tk = False
+        checks.append({"tool": "tkinter", "available": tk, "required": False})
+        return {"system": info, "checks": checks, "guidance": dependency_guidance(info["distro"]),
+                "umu_instructions": "https://github.com/Open-Wine-Components/umu-launcher",
+                "note": "Tool presence is not proof of Vulkan or Windows launcher compatibility."}
+
+    def status(self):
+        return {"version": VERSION, "prefix": str(self.prefix),
+                "umu": shutil.which("umu-run"), "proton": self.settings["proton"] or "UMU default",
+                "launcher": str(self.launcher() or ""), "logs": str(self.logdir),
+                "session": os.environ.get("XDG_SESSION_TYPE", "unknown"),
+                "webview": self.settings["webview"], "installed_proton": self.installed_runners(),
+                "webview_versions": self.webview_inventory(), "recommended_proton": RECOMMENDED_GE,
+                "recommended_installed": bool(self.recommended_runner()),
+                "winetricks": shutil.which("winetricks"),
+                "gamemode": shutil.which("gamemoderun"), "gamemode_profile": self.settings["gamemode"],
+                "architecture": platform.machine(), "kernel": platform.release(),
+                "distro": distro_id(), "gpus": gpu_inventory(),
+                "mangohud_profile": self.settings["mangohud"], "gamescope_profile": self.settings["gamescope"],
+                "vulkaninfo": shutil.which("vulkaninfo"), "mangohud": shutil.which("mangohud"),
+                "gamescope": shutil.which("gamescope"),
+                "free_gib": round(shutil.disk_usage(self.root).free / 1024**3, 1)}
+
+def gui(manager, smoke=False, quick=False, initial_message="", first_run=False):
+    import tkinter as tk
+    from tkinter import ttk, filedialog, messagebox
+    root = tk.Tk()
+    root.title("Firestorm Linux Settings | " + VERSION)
+    root.minsize(680, 480)
+    root.geometry("780x570")
+    style = ttk.Style(root)
+    style.theme_use("clam")
+    bg, panel, text, muted, accent = "#141923", "#202837", "#edf1f7", "#a8b5c7", "#217d8b"
+    root.configure(background=bg)
+    style.configure(".", background=bg, foreground=text, font=("TkDefaultFont", 10))
+    style.configure("TFrame", background=bg)
+    style.configure("TLabel", background=bg, foreground=text)
+    style.configure("Muted.TLabel", foreground=muted)
+    style.configure("Heading.TLabel", font=("TkDefaultFont", 19, "bold"))
+    style.configure("TButton", background=panel, foreground=text, padding=(10, 6), borderwidth=0)
+    style.map("TButton", background=[("active", "#334258"), ("disabled", "#202630")],
+              foreground=[("disabled", "#778293")])
+    style.configure("Primary.TButton", background=accent, foreground="#ffffff", padding=(14, 8))
+    style.map("Primary.TButton", background=[("active", "#2994a3"), ("disabled", "#202630")])
+    style.configure("TCombobox", fieldbackground=panel, background=panel, foreground=text, arrowcolor=text)
+    style.map("TCombobox", fieldbackground=[("readonly", panel)], foreground=[("readonly", text)])
+    style.configure("TCheckbutton", background=bg, foreground=text, indicatorbackground=panel)
+    style.map("TCheckbutton", background=[("active", bg)])
+    style.configure("TNotebook", background=bg, borderwidth=0)
+    style.configure("TNotebook.Tab", background=panel, foreground=muted, padding=(14, 8))
+    style.map("TNotebook.Tab", background=[("selected", accent)], foreground=[("selected", "#ffffff")])
+    root.option_add("*TCombobox*Listbox.background", panel)
+    root.option_add("*TCombobox*Listbox.foreground", text)
+    frame = ttk.Frame(root, padding=20)
+    frame.pack(fill="both", expand=True)
+    ttk.Label(frame, text="Firestorm Linux Settings", style="Heading.TLabel").pack(anchor="w")
+    ttk.Label(frame, text="Compatibility and maintenance • Games and account are managed by Firestorm",
+              style="Muted.TLabel", wraplength=650).pack(anchor="w", pady=(0, 12))
+    status = tk.StringVar()
+    ttk.Label(frame, textvariable=status, wraplength=650).pack(anchor="w", pady=(0, 12))
+    tabs = ttk.Notebook(frame)
+    tabs.pack(fill="both", expand=True)
+    launch_page = ttk.Frame(tabs, padding=12)
+    settings_page = ttk.Frame(tabs, padding=12)
+    recovery_page = ttk.Frame(tabs, padding=12)
+    activity_page = ttk.Frame(tabs, padding=12)
+    for page, name in ((launch_page, "Setup"), (settings_page, "Compatibility"),
+                       (recovery_page, "Recovery"), (activity_page, "Activity")):
+        tabs.add(page, text=name)
+    settings = ttk.Frame(settings_page)
+    settings.pack(fill="x", pady=12)
+    ttk.Label(settings, text="Proton version or path").pack(side="left")
+    proton = tk.StringVar(value=manager.settings["proton"])
+    ttk.Combobox(settings, textvariable=proton, values=["GE-Proton", "", *manager.installed_runners()]).pack(side="left", fill="x", expand=True, padx=8)
+    def choose_recommended():
+        path = manager.recommended_runner()
+        if path:
+            proton.set(path)
+        else:
+            messagebox.showinfo("Compatibility runner", "Install " + RECOMMENDED_GE + " with your Proton manager, then select its directory. GE-Proton automatic selection remains available.")
+    ttk.Button(settings, text="Use recommended", command=choose_recommended).pack(side="left")
+    recommended = ttk.Label(settings_page, text="Compatibility candidate: " + RECOMMENDED_GE + " (upstream WebView2 fix)")
+    recommended.pack(anchor="w")
+    profiles = ttk.Frame(settings_page)
+    profiles.pack(fill="x")
+    ttk.Label(profiles, text="WebView compatibility").pack(side="left")
+    webview = tk.StringVar(value=manager.settings["webview"])
+    ttk.Combobox(profiles, textvariable=webview, values=["default", "software", "x11", "opengl", "debug"], state="readonly", width=14).pack(side="left", padx=8)
+    gamemode = tk.BooleanVar(value=manager.settings["gamemode"] == "on")
+    ttk.Checkbutton(profiles, text="GameMode", variable=gamemode).pack(side="left", padx=8)
+    performance = ttk.Frame(settings_page)
+    performance.pack(fill="x", pady=4)
+    mango = tk.BooleanVar(value=manager.settings["mangohud"] == "on")
+    scope = tk.BooleanVar(value=manager.settings["gamescope"] == "on")
+    resolution = tk.StringVar(value=manager.settings["resolution"])
+    ttk.Checkbutton(performance, text="MangoHud", variable=mango).pack(side="left")
+    ttk.Checkbutton(performance, text="Gamescope (whole session)", variable=scope).pack(side="left", padx=8)
+    ttk.Combobox(performance, textvariable=resolution, values=["1920x1080", "2560x1440", "3840x2160"], width=12).pack(side="left")
+    actions = ttk.Frame(launch_page)
+    actions.pack(fill="x")
+    logpanel = ttk.Frame(activity_page)
+    logpanel.pack(fill="both", expand=True, pady=12)
+    output = tk.Text(logpanel, height=9, wrap="word", state="disabled", background=panel, foreground=text,
+                     insertbackground=text, relief="flat", padx=10, pady=10, font="TkFixedFont")
+    scrollbar = ttk.Scrollbar(logpanel, command=output.yview)
+    output.configure(yscrollcommand=scrollbar.set)
+    scrollbar.pack(side="right", fill="y")
+    output.pack(side="left", fill="both", expand=True)
+    events = queue.Queue()
+    manager.interactive_sessions = True
+    busy = False
+    quick_active = False
+    buttons = []
+    def refresh():
+        info = manager.status()
+        status.set(("Official launcher installed" if info["launcher"] else "First-time setup required") +
+                   "   |   UMU " + ("available" if info["umu"] else "missing") +
+                   "   |   WebView2 " + (", ".join(info["webview_versions"]) or "not detected") +
+                   "\n" + str(info["free_gib"]) + " GiB free  •  " + Path(info["proton"]).name)
+    def append(message):
+        output.configure(state="normal")
+        output.insert("end", message + "\n")
+        output.see("end")
+        output.configure(state="disabled")
+    def start(action):
+        nonlocal busy
+        if busy:
+            return
+        manager.settings["proton"] = proton.get().strip()
+        manager.settings["webview"] = webview.get()
+        manager.settings["gamemode"] = "on" if gamemode.get() else "off"
+        manager.settings["mangohud"] = "on" if mango.get() else "off"
+        manager.settings["gamescope"] = "on" if scope.get() else "off"
+        manager.settings["resolution"] = resolution.get().strip()
+        try:
+            manager.resolution()
+            manager.save()
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Settings error", str(exc))
+            return
+        busy = True
+        tabs.select(activity_page)
+        for button in buttons:
+            button.configure(state="disabled")
+        def work():
+            try:
+                action(lambda msg: events.put(("message", msg)))
+            except Exception as exc:
+                events.put(("error", str(exc)))
+            else:
+                events.put(("done", ""))
+        threading.Thread(target=work, daemon=False).start()
+    def install_official(local=None, open_after=False):
+        if local is None and manager.launcher():
+            if messagebox.askyesno("Official launcher already installed", "Open the existing official launcher instead? It manages its own updates. For explicit reinstall choose Local installer."):
+                start(manager.launch)
+            return
+        if messagebox.askyesno("Install official Firestorm", "Prepare the tested GE-Proton runner (if automatic selection is enabled), Microsoft WebView2, and the official Firestorm launcher? Downloads are from GitHub, Microsoft and Firestorm."):
+            if open_after:
+                start(manager.open_official)
+            else:
+                start(lambda emit: manager.install(local, emit, silent=True))
+    def local():
+        path = filedialog.askopenfilename(filetypes=[("Windows installer", "*.exe")])
+        if path:
+            install_official(path)
+    def select():
+        path = filedialog.askopenfilename(initialdir=manager.prefix, filetypes=[("Windows launcher", "*.exe")])
+        if path:
+            try:
+                manager.select_launcher(path)
+                refresh()
+            except (OSError, ValueError) as exc:
+                messagebox.showerror("Launcher selection", str(exc))
+    def poll():
+        nonlocal busy, quick_active
+        try:
+            while True:
+                kind, message = events.get_nowait()
+                if kind == "message":
+                    append(message)
+                else:
+                    busy = False
+                    if kind == "error":
+                        append("Error: " + message)
+                        if quick_active:
+                            root.deiconify()
+                            root.lift()
+                    elif quick_active:
+                        root.destroy()
+                        return
+                    quick_active = False
+                    for button in buttons:
+                        button.configure(state="normal")
+                    proton.set(manager.settings["proton"])
+                    webview.set(manager.settings["webview"])
+                    refresh()
+        except queue.Empty:
+            pass
+        stop_button.configure(state="normal" if busy and manager.session_active() and not manager._stop_requested.is_set() else "disabled")
+        root.after(150, poll)
+    def stop_session():
+        if manager.session_active() and messagebox.askyesno("Stop Firestorm session", "Stop only this wrapper’s active UMU session? This may interrupt a game or update. Close normally whenever possible."):
+            if manager.request_session_stop():
+                append("Stop requested for the managed session only.")
+                stop_button.configure(state="disabled")
+    def close():
+        if busy:
+            if manager.session_active():
+                stop_session()
+            else:
+                messagebox.showinfo("Setup active", "A setup or file operation is running. The session stop control becomes available when UMU starts.")
+        else:
+            root.destroy()
+    for label, action in (
+        ("Install official launcher", install_official),
+        ("Open official launcher", lambda: start(manager.open_official) if manager.launcher() else install_official(open_after=True)),
+        ("Safe launch", lambda: start(manager.launch_safe)),
+        ("Local installer", local), ("Select EXE", select)):
+        button = ttk.Button(actions, text=label, command=action, style="Primary.TButton" if label == "Open official launcher" else "TButton")
+        button.pack(side="top", anchor="w", fill="x", pady=2)
+        buttons.append(button)
+    recovery = ttk.Frame(recovery_page)
+    recovery.pack(fill="x", pady=4)
+    fallback = ttk.Button(recovery, text="OpenGL recovery (login only)", command=lambda: start(lambda emit: manager.launch_safe(emit, profile="opengl")))
+    fallback.pack(side="left")
+    buttons.append(fallback)
+    x11 = ttk.Button(recovery, text="X11 recovery", command=lambda: start(lambda emit: manager.launch_safe(emit, profile="x11")))
+    x11.pack(side="left", padx=4)
+    buttons.append(x11)
+    stop_button = ttk.Button(frame, text="Stop active session", command=stop_session, state="disabled")
+    stop_button.pack(anchor="e", pady=(8, 0))
+    footer = ttk.Frame(recovery_page)
+    footer.pack(fill="x")
+    ttk.Button(launch_page, text="Official download page", command=lambda: webbrowser.open(DOWNLOAD_PAGE)).pack(anchor="w", pady=2)
+    def show_diagnostics():
+        append(json.dumps(manager.doctor(), indent=2))
+        tabs.select(activity_page)
+    ttk.Button(footer, text="Diagnostics", command=show_diagnostics).pack(side="left", padx=6)
+    repair = ttk.Button(footer, text="Repair WebView2", command=lambda: (
+        start(lambda emit: manager.repair_component("webview2", emit))
+        if messagebox.askyesno("Repair WebView2", "Run Winetricks WebView2 installation in the managed prefix? This changes the prefix and may not work with every Proton version.") else None))
+    repair.pack(side="left", padx=6)
+    offline = ttk.Button(footer, text="Offline WebView2", command=lambda: (
+        start(manager.prepare_webview) if messagebox.askyesno("Prepare WebView2", "Download and run Microsoft’s official x64 offline runtime installer in the managed prefix?") else None))
+    offline.pack(side="left", padx=4)
+    buttons.append(offline)
+    buttons.append(repair)
+    library = ttk.Frame(launch_page)
+    library.pack(fill="x", pady=5)
+    def link():
+        directory = filedialog.askdirectory(title="Select existing Firestorm game folder")
+        if directory and messagebox.askyesno("Link existing game", "Expose this folder to the official launcher? Its updater may modify the game files. No files are copied or moved by this application."):
+            def task(emit):
+                drive = manager.link_game(directory)
+                emit("In the official launcher choose the expansion and locate the existing game at " + drive)
+            start(task)
+    def scan(emit):
+        found = manager.discover_games()
+        emit("Possible existing WoW folders (not verified Firestorm):")
+        for item in found:
+            emit(item)
+        if not found:
+            emit("None in standard locations. Use Link existing game to choose manually.")
+    for label, action in (("Find existing games", lambda: start(scan)), ("Link existing game", link),
+                          ("Create desktop shortcut", lambda: start(lambda emit: emit(str(manager.create_shortcut()))))):
+        button = ttk.Button(library, text=label, command=action)
+        button.pack(side="left", padx=2)
+        buttons.append(button)
+    diagnostic = ttk.Button(recovery_page, text="Export diagnostics",
+                            command=lambda: start(lambda emit: emit("Report: " + str(manager.export_diagnostics()))))
+    diagnostic.pack(anchor="w", pady=8)
+    buttons.append(diagnostic)
+    updates = ttk.Frame(launch_page)
+    updates.pack(fill="x", pady=4)
+    def steam_setup():
+        try:
+            target = manager.steam_entry()
+            root.clipboard_clear()
+            root.clipboard_append(str(target))
+            append("Steam native shortcut: " + str(target))
+            messagebox.showinfo("Add Firestorm to Steam", "The executable path has been copied. In Steam, choose Add a Non-Steam Game, browse to this file, and leave forced compatibility disabled. Firestorm manages its own Proton session.\n\n" + str(target))
+        except (OSError, RuntimeError, ValueError) as exc:
+            messagebox.showerror("Steam setup", str(exc))
+    steam_button = ttk.Button(updates, text="Steam shortcut", command=steam_setup)
+    steam_button.pack(side="left", padx=4)
+    buttons.append(steam_button)
+    def check_update(emit):
+        found = manager.check_updates(preview=True)
+        if found:
+            emit("Wrapper update available: " + found["version"] + "\n" + found["page"])
+        else:
+            emit("No newer compatible published wrapper package found.")
+    check_button = ttk.Button(updates, text="Check wrapper updates", command=lambda: start(check_update))
+    check_button.pack(side="left", padx=4)
+    buttons.append(check_button)
+    ttk.Button(updates, text="Open releases", command=lambda: webbrowser.open(RELEASE_PAGE)).pack(side="left")
+    def save_settings():
+        start(lambda emit: emit("Compatibility settings saved."))
+    save_button = ttk.Button(settings_page, text="Save settings", command=save_settings, style="Primary.TButton")
+    save_button.pack(anchor="w", pady=12)
+    buttons.append(save_button)
+    root.protocol("WM_DELETE_WINDOW", close)
+    refresh()
+    if initial_message:
+        append(initial_message)
+        tabs.select(activity_page)
+    elif not first_run:
+        tabs.select(settings_page)
+    if smoke:
+        # Real Tk widgets and layout, no external processes or account access.
+        root.update_idletasks()
+        root.update()
+        assert root.winfo_ismapped()
+        for page in (launch_page, settings_page, recovery_page, activity_page):
+            tabs.select(page)
+            root.update_idletasks()
+            root.update()
+            assert page.winfo_ismapped()
+        assert all(button.winfo_exists() for button in buttons)
+        root.destroy()
+        print("GUI smoke test passed.")
+        return
+    poll()
+    if quick:
+        def direct_open():
+            nonlocal quick_active
+            if not manager.launcher():
+                append("First-time setup required. Select Open official launcher to install.")
+                return
+            quick_active = True
+            start(manager.launch)
+            if busy:
+                root.iconify()
+            else:
+                quick_active = False
+        root.after(0, direct_open)
+    if first_run:
+        root.after(0, lambda: install_official(open_after=True))
+    root.mainloop()
+
+def quick_launch(manager, emit=print, settings_ui=gui):
+    """No Tk window for normal installed launches. Only show setup or errors."""
+    if not manager.launcher():
+        settings_ui(manager, first_run=True)
+        return
+    try:
+        manager.launch(emit)
+    except Exception as exc:
+        emit("Firestorm: " + str(exc))
+        settings_ui(manager, initial_message="Launch failed: " + str(exc))
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--proton", help="GE-Proton, version name, or absolute Proton path")
+    parser.add_argument("--webview", choices=["default", "software", "x11", "opengl", "debug"])
+    parser.add_argument("--gamemode", choices=["on", "off"])
+    parser.add_argument("--mangohud", choices=["on", "off"])
+    parser.add_argument("--gamescope", choices=["on", "off"])
+    parser.add_argument("--resolution")
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser("gui")
+    commands.add_parser("quick-launch", help="Open the installed official launcher without a Linux window.")
+    commands.add_parser("controlled-launch", help="Open with the optional visible recovery controller.")
+    commands.add_parser("gui-smoke", help=argparse.SUPPRESS)
+    safe = commands.add_parser("safe-launch")
+    recover = safe.add_mutually_exclusive_group()
+    recover.add_argument("--opengl", action="store_true", help="Use WineD3D OpenGL for this session; not recommended for gameplay.")
+    recover.add_argument("--x11", action="store_true", help="Use XWayland and software WebView2 for this session.")
+    commands.add_parser("prepare-webview")
+    commands.add_parser("acquire-proton")
+    commands.add_parser("export-diagnostics")
+    commands.add_parser("status")
+    commands.add_parser("doctor")
+    update = commands.add_parser("check-updates")
+    update.add_argument("--preview", action="store_true")
+    install = commands.add_parser("install")
+    install.add_argument("--file", help="Official installer already downloaded")
+    modes = install.add_mutually_exclusive_group()
+    modes.add_argument("--passive", action="store_true", help="Tauri NSIS passive install with progress window.")
+    modes.add_argument("--interactive", action="store_true", help="Show the official installer wizard.")
+    install.add_argument("--no-proton-download", action="store_true", help="Use the selected runner without acquiring the pinned version.")
+    install.add_argument("--reinstall", action="store_true", help="Explicitly rerun the official installer even when installed.")
+    install.add_argument("--skip-webview", action="store_true", help="Diagnostic only: do not prepare WebView2.")
+    commands.add_parser("launch")
+    commands.add_parser("open", help="Install if missing, then open official launcher.")
+    commands.add_parser("runners")
+    scan = commands.add_parser("scan-games")
+    scan.add_argument("roots", nargs="*")
+    link = commands.add_parser("link-game")
+    link.add_argument("path")
+    commands.add_parser("shortcut")
+    commands.add_parser("steam-entry", help="Create native executable for manual Steam library addition.")
+    repair = commands.add_parser("repair")
+    repair.add_argument("component", choices=sorted(COMPONENTS))
+    select = commands.add_parser("select")
+    select.add_argument("path")
+    args = parser.parse_args()
+    try:
+        manager = Manager()
+        if args.proton is not None:
+            manager.settings["proton"] = args.proton
+            manager.save()
+        if args.webview is not None:
+            manager.settings["webview"] = args.webview
+            manager.save()
+        if args.gamemode is not None:
+            manager.settings["gamemode"] = args.gamemode
+            manager.save()
+        for key in ("mangohud", "gamescope", "resolution"):
+            value = getattr(args, key)
+            if value is not None:
+                manager.settings[key] = value
+                if key == "resolution":
+                    manager.resolution()
+                manager.save()
+        if args.command == "check-updates":
+            print(json.dumps(manager.check_updates(args.preview), indent=2))
+        elif args.command == "quick-launch":
+            quick_launch(manager)
+        elif args.command == "controlled-launch":
+            gui(manager, quick=True)
+        elif args.command == "gui-smoke":
+            gui(manager, smoke=True)
+        elif args.command == "acquire-proton":
+            print(manager.acquire_recommended())
+        elif args.command == "prepare-webview":
+            manager.prepare_webview()
+        elif args.command == "safe-launch":
+            manager.launch_safe(profile="opengl" if args.opengl else ("x11" if args.x11 else "software"))
+        elif args.command == "export-diagnostics":
+            print(manager.export_diagnostics())
+        elif args.command == "doctor":
+            print(json.dumps(manager.doctor(), indent=2))
+        elif args.command == "scan-games":
+            print(json.dumps(manager.discover_games(args.roots or None), indent=2))
+        elif args.command == "link-game":
+            print("Locate existing game in the official launcher at " + manager.link_game(args.path))
+        elif args.command == "shortcut":
+            print(manager.create_shortcut())
+        elif args.command == "steam-entry":
+            print(manager.steam_entry())
+        elif args.command == "runners":
+            print(json.dumps(manager.installed_runners(), indent=2))
+        elif args.command == "repair":
+            manager.repair_component(args.component)
+        elif args.command == "status":
+            print(json.dumps(manager.status(), indent=2))
+        elif args.command == "install":
+            manager.install(args.file, passive=args.passive, prepare=not args.skip_webview,
+                            silent=not (args.passive or args.interactive), acquire=not args.no_proton_download,
+                            reinstall=args.reinstall)
+        elif args.command == "open":
+            manager.open_official()
+        elif args.command == "launch":
+            manager.launch()
+        elif args.command == "select":
+            manager.select_launcher(args.path)
+        else:
+            gui(manager)
+    except Exception as exc:
+        print("Firestorm: " + str(exc), file=sys.stderr)
+        return 1
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())

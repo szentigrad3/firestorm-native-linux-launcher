@@ -1,0 +1,104 @@
+name: Hybrid checks
+on:
+  push:
+    branches: [v2-official-launcher]
+  pull_request:
+    paths: ['hybrid/**', '.github/workflows/hybrid-ci.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.10', '3.12', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m compileall -q hybrid
+      - run: python -m unittest discover -s hybrid -v
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python hybrid/build_package.py --output dist
+          python hybrid/build_package.py --output second
+          cmp dist/*.tar.gz second/*.tar.gz
+          (cd dist && sha256sum -c *.sha256)
+          sh -n hybrid/install.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firestorm-hybrid-linux
+          path: dist/*
+          if-no-files-found: error
+
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb xauth desktop-file-utils
+      - name: Test complete installed update pipeline with local release fixture
+        run: python3 hybrid/integration_update.py
+      - name: Test desktop install, rollback and real Tk display
+        run: |
+          export XDG_DATA_HOME="$(mktemp -d)"
+          python3 hybrid/build_package.py --output dist
+          tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"/firestorm-hybrid-*/
+          sh install.sh
+          desktop-file-validate "$XDG_DATA_HOME/applications/firestorm-hybrid.desktop"
+          desktop-file-validate "$XDG_DATA_HOME/applications/firestorm-hybrid-updates.desktop"
+          desktop-file-validate "$XDG_DATA_HOME/applications/firestorm-hybrid-play.desktop"
+          grep -F '"quick-launch"' "$XDG_DATA_HOME/applications/firestorm-hybrid-play.desktop"
+          app="$XDG_DATA_HOME/firestorm-hybrid-app"
+          test -x "$app/firestorm-play"
+          "$app/firestorm-play" --help
+          python3 "$app/launcher.py" status
+          python3 "$app/update.py" --help
+          test -f "$app/update.py"
+          xvfb-run -a python3 "$app/launcher.py" gui-smoke
+          xvfb-run -a python3 "$app/update.py" --gui-smoke
+          timeout 30s env -u DISPLAY -u WAYLAND_DISPLAY python3 - "$app" <<'PY'
+          import sys, tempfile
+          from pathlib import Path
+          sys.path.insert(0, sys.argv[1])
+          from launcher import Manager, quick_launch
+          with tempfile.TemporaryDirectory() as temp:
+              manager = Manager(temp)
+              manager.launcher = lambda: Path(temp) / "test.exe"
+              calls = []
+              manager.launch = lambda emit: calls.append("opened")
+              quick_launch(manager)
+              assert calls == ["opened"], calls
+              assert "tkinter" not in sys.modules
+          PY
+          timeout 30s xvfb-run -a python3 - "$app" <<'PY'
+          import sys, tempfile
+          from pathlib import Path
+          sys.path.insert(0, sys.argv[1])
+          from launcher import Manager, gui
+          with tempfile.TemporaryDirectory() as temp:
+              manager = Manager(temp)
+              manager.launcher = lambda: Path(temp) / "test.exe"
+              calls = []
+              manager.launch = lambda emit: calls.append("opened")
+              gui(manager, quick=True)
+              assert calls == ["opened"], calls
+          PY
+          cp "$app/launcher.py" "$RUNNER_TEMP/expected.py"
+          printf '\n# integration-test marker\n' >> "$app/launcher.py"
+          sh install.sh
+          cmp "$app/launcher.py" "$RUNNER_TEMP/expected.py"
+          if sh install.sh --update invalid-digest; then exit 1; fi
+          cmp "$app/launcher.py" "$RUNNER_TEMP/expected.py"
+          sh install.sh --rollback
+          grep -F '# integration-test marker' "$app/launcher.py"
+          test -x "$app/firestorm-play"
+          test ! -d "$XDG_DATA_HOME/firestorm-hybrid/prefix"

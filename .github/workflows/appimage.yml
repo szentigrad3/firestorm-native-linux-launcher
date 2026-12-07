@@ -1,0 +1,64 @@
+name: AppImage distribution
+on:
+  push:
+    branches: [v2-official-launcher]
+    paths: ['hybrid/build_appimage.sh', 'hybrid/build_portable.py', 'hybrid/portable.py', 'hybrid/build_package.py', 'hybrid/launcher.py', 'hybrid/install.sh', 'hybrid/update.py', 'hybrid/setup_runtime.py', 'hybrid/README.md', 'LICENSE', 'RELEASE_NOTES_2.0.0.md', '.github/workflows/appimage.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  appimage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y python3-tk desktop-file-utils
+      - name: Download and verify pinned upstream AppImage tooling
+        run: |
+          curl -fL --retry 3 -o "$RUNNER_TEMP/appimagetool" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          curl -fL --retry 3 -o "$RUNNER_TEMP/runtime-x86_64" https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
+          echo "e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03  $RUNNER_TEMP/appimagetool" | sha256sum -c
+          echo "617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46  $RUNNER_TEMP/runtime-x86_64" | sha256sum -c
+          chmod +x "$RUNNER_TEMP/appimagetool"
+      - name: Build actual Type 2 AppImage
+        run: |
+          sh -n hybrid/build_appimage.sh
+          sh hybrid/build_appimage.sh "$RUNNER_TEMP/appimagetool" "$RUNNER_TEMP/runtime-x86_64" dist
+          (cd dist && sha256sum -c *.sha256)
+      - name: Test install and prefix preservation without FUSE
+        run: |
+          export XDG_DATA_HOME="$(mktemp -d)"
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          image=$(realpath dist/*.AppImage)
+          "$image" --version
+          "$image" --install
+          app="$XDG_DATA_HOME/firestorm-hybrid-app"
+          data="$XDG_DATA_HOME/firestorm-hybrid"
+          test -x "$app/firestorm-play"
+          desktop-file-validate "$XDG_DATA_HOME/applications/firestorm-hybrid-play.desktop"
+          mkdir -p "$data/prefix"
+          echo preserve > "$data/prefix/sentinel"
+          sed -i 's/^VERSION = .*/VERSION = "2.0.0-alpha.1"/' "$app/launcher.py"
+          "$image" --install
+          "$app/firestorm-play" --help
+          grep -Fx preserve "$data/prefix/sentinel"
+      - name: Assemble matching release distributions
+        run: |
+          mkdir -p release-bundle
+          python3 hybrid/build_portable.py --output release-bundle
+          cp dist/*.AppImage dist/*.AppImage.sha256 release-bundle/
+          (cd release-bundle && sha256sum -c *.sha256 && sha256sum *.tar.gz *.pyz *.AppImage > SHA256SUMS && sha256sum -c SHA256SUMS)
+          printf '%s\n' "$GITHUB_SHA" > release-bundle/SOURCE_COMMIT
+          cp RELEASE_NOTES_2.0.0.md release-bundle/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firestorm-release-bundle
+          path: release-bundle/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firestorm-appimage-x86_64
+          path: dist/*
+          if-no-files-found: error
