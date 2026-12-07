@@ -4,6 +4,7 @@ on:
     branches: [v2-official-launcher]
     paths:
       - 'hybrid/runtime_probe.py'
+      - 'hybrid/launcher.py'
       - '.github/workflows/runtime-probe.yml'
 permissions:
   contents: read
@@ -26,12 +27,14 @@ jobs:
         if: always()
         with:
           name: official-launcher-wine-baseline
-          path: runtime-result/result.json
+          path: |
+            runtime-result/result.json
+            runtime-result/*.log
           if-no-files-found: warn
 
   proton-11-17:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -57,9 +60,16 @@ jobs:
           vulkaninfo --summary || true
       - name: Execute official installer through pinned Proton
         run: xvfb-run -a python3 hybrid/runtime_probe.py --runtime umu --proton "$PINNED_PROTON" --output proton-result
+      - name: Retry using offline WebView2 in a fresh prefix
+        if: always() && env.PINNED_PROTON != ''
+        run: xvfb-run -a python3 hybrid/runtime_probe.py --runtime umu --proton "$PINNED_PROTON" --prepare-webview --output proton-offline-result
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: official-launcher-proton-11-17
-          path: proton-result/result.json
+          path: |
+            proton-result/result.json
+            proton-result/*.log
+            proton-offline-result/result.json
+            proton-offline-result/*.log
           if-no-files-found: warn
