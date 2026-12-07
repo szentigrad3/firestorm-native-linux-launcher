@@ -336,5 +336,46 @@ class Tests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Linux container namespace setup failed"):
                 self.manager.run_command(["test.exe"], self.manager.root, lambda _: None)
 
+    def test_fresh_software_profile_and_display_preservation(self):
+        self.assertEqual(self.manager.settings["webview"], "software")
+        with patch.dict("os.environ", {"DISPLAY": ":1", "WAYLAND_DISPLAY": "wayland-0", "PROTON_USE_WINED3D": "1"}):
+            env = self.manager.environment()
+            self.assertEqual(env["WAYLAND_DISPLAY"], "wayland-0")
+            self.assertEqual(env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"], "--disable-gpu")
+            self.assertNotIn("PROTON_USE_WINED3D", env)
+
+    def test_x11_and_opengl_recovery_isolation(self):
+        with patch.dict("os.environ", {"DISPLAY": ":1", "WAYLAND_DISPLAY": "wayland-0", "PROTON_ENABLE_WAYLAND": "1"}):
+            self.manager.settings["webview"] = "x11"
+            env = self.manager.environment()
+            self.assertNotIn("WAYLAND_DISPLAY", env)
+            self.assertNotIn("PROTON_ENABLE_WAYLAND", env)
+            self.assertEqual(env["DISPLAY"], ":1")
+            self.assertEqual(env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"], "--disable-gpu")
+            self.manager.settings["webview"] = "opengl"
+            self.assertEqual(self.manager.environment()["PROTON_USE_WINED3D"], "1")
+
+    def test_open_official_uses_install_only_when_missing(self):
+        with patch.object(self.manager, "launcher", return_value=None), \
+             patch.object(self.manager, "install") as install, \
+             patch.object(self.manager, "launch") as launch:
+            self.manager.open_official()
+            install.assert_called_once()
+            self.assertTrue(install.call_args.kwargs["silent"])
+            launch.assert_called_once()
+        with patch.object(self.manager, "launcher", return_value=Path("/installed.exe")), \
+             patch.object(self.manager, "install") as install, \
+             patch.object(self.manager, "launch") as launch:
+            self.manager.open_official()
+            install.assert_not_called()
+            launch.assert_called_once()
+
+    def test_existing_profile_is_preserved(self):
+        self.manager.settings.update(webview="software", proton="/custom/GE-Proton11-17")
+        self.manager.save()
+        loaded = Manager(self.manager.root)
+        self.assertEqual(loaded.settings["webview"], "software")
+        self.assertEqual(loaded.settings["proton"], "/custom/GE-Proton11-17")
+
 if __name__ == "__main__":
     unittest.main()
