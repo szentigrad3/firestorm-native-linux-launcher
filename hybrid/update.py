@@ -17,7 +17,7 @@ from launcher import Manager, VERSION, HTTPSOnly, version_key
 
 BASE = "https://github.com/szentigrad3/firestorm-native-linux-launcher/releases/download/"
 MAX_PACKAGE = 16 * 1024 * 1024
-FILES = {"launcher.py", "install.sh", "update.py", "README.md", "LICENSE"}
+FILES = {"launcher.py", "install.sh", "update.py", "setup_runtime.py", "README.md", "LICENSE"}
 
 def fetch(url, limit):
     request = urllib.request.Request(url, headers={"User-Agent": "FirestormHybrid/" + VERSION})
@@ -67,6 +67,7 @@ def unpack(archive, target, version):
     if source_version(target / "launcher.py") != version:
         raise ValueError("Release tag and wrapper version differ.")
     ast.parse((target / "update.py").read_text(encoding="utf-8"))
+    ast.parse((target / "setup_runtime.py").read_text(encoding="utf-8"))
 
 def apply_update(manager, release, emit=print):
     # Only an installed per-user copy can be updated; never a Git checkout.
