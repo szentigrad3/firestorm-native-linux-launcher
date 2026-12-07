@@ -171,7 +171,7 @@ class Manager:
         self.config = self.root / "settings.json"
         self.logdir = self.root / "logs"
         self.logdir.mkdir(mode=0o700, exist_ok=True)
-        self.settings = {"proton": "GE-Proton", "launcher": "", "webview": "default", "gamemode": "off", "mangohud": "off", "gamescope": "off", "resolution": "1920x1080"}
+        self.settings = {"proton": "GE-Proton", "launcher": "", "webview": "software", "gamemode": "off", "mangohud": "off", "gamescope": "off", "resolution": "1920x1080"}
         if self.config.exists():
             loaded = json.loads(self.config.read_text())
             if not isinstance(loaded, dict):
@@ -220,13 +220,14 @@ class Manager:
         # Never disable browser sandboxing or certificate verification.
         env.pop("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", None)
         env.pop("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", None)
-        # Keep the proven X11 path on desktops offering XWayland. Native Wine
-        # Wayland is opt-in through the host only when no X display exists.
-        if env.get("DISPLAY"):
+        # Preserve the user-confirmed software profile and display environment.
+        # Explicit X11 recovery is available when an XWayland display exists.
+        env.pop("PROTON_USE_WINED3D", None)
+        if self.settings["webview"] == "x11" and env.get("DISPLAY"):
             for key in ("PROTON_ENABLE_WAYLAND", "PROTON_USE_WAYLAND"):
                 env.pop(key, None)
             env.pop("WAYLAND_DISPLAY", None)
-        if self.settings["webview"] in ("software", "opengl"):
+        if self.settings["webview"] in ("software", "opengl", "x11"):
             env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "--disable-gpu"
         if self.settings["webview"] == "opengl":
             env["PROTON_USE_WINED3D"] = "1"
@@ -292,7 +293,10 @@ class Manager:
         applications = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "applications"
         applications.mkdir(parents=True, exist_ok=True)
         target = applications / "firestorm-hybrid.desktop"
-        command = " ".join(desktop_arg(p) for p in (sys.executable, str(Path(__file__).resolve()), "gui"))
+        launcher = Path(__file__).resolve()
+        bootstrap = launcher.with_name("setup_runtime.py")
+        args = (sys.executable, str(bootstrap), "start", "gui") if bootstrap.is_file() else (sys.executable, str(launcher), "gui")
+        command = " ".join(desktop_arg(p) for p in args)
         contents = "[Desktop Entry]\nType=Application\nName=Firestorm Linux (Hybrid)\nExec=" + command + "\nIcon=applications-games\nTerminal=false\nCategories=Game;\n"
         # Write only this application's own shortcut, without touching Steam or other launchers.
         fd, tmp = tempfile.mkstemp(dir=applications)
@@ -596,6 +600,12 @@ class Manager:
             else:
                 raise RuntimeError("Installer finished, but no unambiguous launcher was detected. Select the installed EXE manually.")
 
+    def open_official(self, emit=print):
+        # Use the same production installer and preserve any existing installation.
+        if not self.launcher():
+            self.install(emit=emit, silent=True)
+        self.launch(emit)
+
     def launch(self, emit=print):
         with self.locked():
             exe = self.launcher()
@@ -614,9 +624,11 @@ class Manager:
 
     def launch_safe(self, emit=print, profile="software"):
         # Temporary recovery mode; never change persisted preferences.
-        if profile not in ("software", "opengl"):
+        if profile not in ("software", "opengl", "x11"):
             raise ValueError("Unsupported recovery profile.")
         emit("Recovery profile: " + profile + ". Close the launcher before changing modes.")
+        if profile == "x11" and not os.environ.get("DISPLAY"):
+            raise RuntimeError("X11 recovery requires an available X display.")
         if profile == "opengl":
             emit("OpenGL fallback affects the entire session; use normal launch for gameplay.")
         with self.locked():
@@ -731,7 +743,7 @@ def gui(manager, smoke=False):
     profiles.pack(fill="x")
     ttk.Label(profiles, text="WebView compatibility").pack(side="left")
     webview = tk.StringVar(value=manager.settings["webview"])
-    ttk.Combobox(profiles, textvariable=webview, values=["default", "software", "opengl", "debug"], state="readonly", width=14).pack(side="left", padx=8)
+    ttk.Combobox(profiles, textvariable=webview, values=["default", "software", "x11", "opengl", "debug"], state="readonly", width=14).pack(side="left", padx=8)
     gamemode = tk.BooleanVar(value=manager.settings["gamemode"] == "on")
     ttk.Checkbutton(profiles, text="GameMode", variable=gamemode).pack(side="left", padx=8)
     performance = ttk.Frame(frame)
@@ -833,7 +845,7 @@ def gui(manager, smoke=False):
             root.destroy()
     for label, action in (
         ("Install official launcher", install_official),
-        ("Open official launcher", lambda: start(manager.launch)),
+        ("Open official launcher", lambda: start(manager.open_official) if manager.launcher() else install_official()),
         ("Safe launch", lambda: start(manager.launch_safe)),
         ("Local installer", local), ("Select EXE", select)):
         button = ttk.Button(actions, text=label, command=action, style="Primary.TButton" if label == "Open official launcher" else "TButton")
@@ -844,6 +856,9 @@ def gui(manager, smoke=False):
     fallback = ttk.Button(recovery, text="OpenGL recovery (login only)", command=lambda: start(lambda emit: manager.launch_safe(emit, profile="opengl")))
     fallback.pack(side="left")
     buttons.append(fallback)
+    x11 = ttk.Button(recovery, text="X11 recovery", command=lambda: start(lambda emit: manager.launch_safe(emit, profile="x11")))
+    x11.pack(side="left", padx=4)
+    buttons.append(x11)
     footer = ttk.Frame(frame)
     footer.pack(fill="x")
     ttk.Button(footer, text="Official download page", command=lambda: webbrowser.open(DOWNLOAD_PAGE)).pack(side="left")
@@ -911,7 +926,7 @@ def gui(manager, smoke=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--proton", help="GE-Proton, version name, or absolute Proton path")
-    parser.add_argument("--webview", choices=["default", "software", "opengl", "debug"])
+    parser.add_argument("--webview", choices=["default", "software", "x11", "opengl", "debug"])
     parser.add_argument("--gamemode", choices=["on", "off"])
     parser.add_argument("--mangohud", choices=["on", "off"])
     parser.add_argument("--gamescope", choices=["on", "off"])
@@ -920,7 +935,9 @@ def main():
     commands.add_parser("gui")
     commands.add_parser("gui-smoke", help=argparse.SUPPRESS)
     safe = commands.add_parser("safe-launch")
-    safe.add_argument("--opengl", action="store_true", help="Use WineD3D OpenGL for this session; not recommended for gameplay.")
+    recover = safe.add_mutually_exclusive_group()
+    recover.add_argument("--opengl", action="store_true", help="Use WineD3D OpenGL for this session; not recommended for gameplay.")
+    recover.add_argument("--x11", action="store_true", help="Use XWayland and software WebView2 for this session.")
     commands.add_parser("prepare-webview")
     commands.add_parser("acquire-proton")
     commands.add_parser("export-diagnostics")
@@ -937,6 +954,7 @@ def main():
     install.add_argument("--reinstall", action="store_true", help="Explicitly rerun the official installer even when installed.")
     install.add_argument("--skip-webview", action="store_true", help="Diagnostic only: do not prepare WebView2.")
     commands.add_parser("launch")
+    commands.add_parser("open", help="Install if missing, then open official launcher.")
     commands.add_parser("runners")
     scan = commands.add_parser("scan-games")
     scan.add_argument("roots", nargs="*")
@@ -975,7 +993,7 @@ def main():
         elif args.command == "prepare-webview":
             manager.prepare_webview()
         elif args.command == "safe-launch":
-            manager.launch_safe(profile="opengl" if args.opengl else "software")
+            manager.launch_safe(profile="opengl" if args.opengl else ("x11" if args.x11 else "software"))
         elif args.command == "export-diagnostics":
             print(manager.export_diagnostics())
         elif args.command == "doctor":
@@ -996,6 +1014,8 @@ def main():
             manager.install(args.file, passive=args.passive, prepare=not args.skip_webview,
                             silent=not (args.passive or args.interactive), acquire=not args.no_proton_download,
                             reinstall=args.reinstall)
+        elif args.command == "open":
+            manager.open_official()
         elif args.command == "launch":
             manager.launch()
         elif args.command == "select":
