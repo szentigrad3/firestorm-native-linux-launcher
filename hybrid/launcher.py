@@ -12,6 +12,7 @@ from pathlib import Path
 import queue
 import re
 import shutil
+import shlex
 import signal
 import subprocess
 import sys
@@ -22,7 +23,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = "2.0.0-alpha.15"
+VERSION = "2.0.0-alpha.16"
 RECOMMENDED_GE = "GE-Proton11-17"
 GE_ARCHIVE_ROOT = RECOMMENDED_GE + "-x86_64"
 GE_ARCHIVE_URL = "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-17/GE-Proton11-17-x86_64.tar.gz"
@@ -294,6 +295,30 @@ class Manager:
                 return letter.upper() + ":\\"
             raise RuntimeError("No unused drive letters available.")
 
+    def steam_entry(self):
+        """Stable native executable for Steam's Add a Non-Steam Game dialog.
+        Never write Steam's shortcuts.vdf or use a second Proton wrapper.
+        """
+        bootstrap = Path(__file__).resolve().with_name("setup_runtime.py")
+        if not bootstrap.is_file():
+            raise RuntimeError("Install the full Firestorm Linux wrapper first.")
+        data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+        directory = data / "firestorm-hybrid-app"
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        target = directory / "firestorm-play"
+        command = " ".join(shlex.quote(p) for p in
+                           (sys.executable, str(bootstrap), "start", "quick-launch"))
+        script = "#!/bin/sh\nexec " + command + ' "$@"\n'
+        fd, tmp = tempfile.mkstemp(prefix=".steam-entry-", dir=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(script)
+            os.chmod(tmp, 0o755)
+            os.replace(tmp, target)
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+        return target
+
     def create_shortcut(self):
         applications = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "applications"
         applications.mkdir(parents=True, exist_ok=True)
@@ -313,6 +338,7 @@ class Manager:
         finally:
             Path(tmp).unlink(missing_ok=True)
         if bootstrap.is_file():
+            self.steam_entry()
             direct = applications / "firestorm-hybrid-play.desktop"
             command = " ".join(desktop_arg(p) for p in (sys.executable, str(bootstrap), "start", "quick-launch"))
             contents = "[Desktop Entry]\nType=Application\nName=Firestorm (Play)\nExec=" + command + "\nIcon=applications-games\nTerminal=false\nCategories=Game;\n"
@@ -995,6 +1021,18 @@ def gui(manager, smoke=False, quick=False):
     buttons.append(diagnostic)
     updates = ttk.Frame(frame)
     updates.pack(fill="x", pady=4)
+    def steam_setup():
+        try:
+            target = manager.steam_entry()
+            root.clipboard_clear()
+            root.clipboard_append(str(target))
+            append("Steam native shortcut: " + str(target))
+            messagebox.showinfo("Add Firestorm to Steam", "The executable path has been copied. In Steam, choose Add a Non-Steam Game, browse to this file, and leave forced compatibility disabled. Firestorm manages its own Proton session.\n\n" + str(target))
+        except (OSError, RuntimeError, ValueError) as exc:
+            messagebox.showerror("Steam setup", str(exc))
+    steam_button = ttk.Button(updates, text="Steam shortcut", command=steam_setup)
+    steam_button.pack(side="left", padx=4)
+    buttons.append(steam_button)
     def check_update(emit):
         found = manager.check_updates(preview=True)
         if found:
@@ -1071,6 +1109,7 @@ def main():
     link = commands.add_parser("link-game")
     link.add_argument("path")
     commands.add_parser("shortcut")
+    commands.add_parser("steam-entry", help="Create native executable for manual Steam library addition.")
     repair = commands.add_parser("repair")
     repair.add_argument("component", choices=sorted(COMPONENTS))
     select = commands.add_parser("select")
@@ -1116,6 +1155,8 @@ def main():
             print("Locate existing game in the official launcher at " + manager.link_game(args.path))
         elif args.command == "shortcut":
             print(manager.create_shortcut())
+        elif args.command == "steam-entry":
+            print(manager.steam_entry())
         elif args.command == "runners":
             print(json.dumps(manager.installed_runners(), indent=2))
         elif args.command == "repair":
