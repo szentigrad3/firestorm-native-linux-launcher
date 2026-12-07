@@ -15,7 +15,7 @@ def build(output):
     archive = output / (name + ".tar.gz")
     with archive.open("wb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as gz:
         with tarfile.open(fileobj=gz, mode="w", format=tarfile.USTAR_FORMAT) as tar:
-            for filename in ("launcher.py", "install.sh", "README.md", "LICENSE"):
+            for filename in ("launcher.py", "install.sh", "update.py", "README.md", "LICENSE"):
                 path = source.parent / filename if filename == "LICENSE" else source / filename
                 data = path.read_bytes()
                 entry = tarfile.TarInfo(name + "/" + filename)
