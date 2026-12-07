@@ -55,13 +55,11 @@ jobs:
           echo '86b7a234f77fbcd13699654656192a12ed3852ec2bcc721506ae4f91436b3793  /tmp/python3-umu.deb' | sha256sum -c
           echo '8d11aa5bf0edaa988a4cbb04a1414a3d2249128913e6130e6a2a8528c9ef31b1  /tmp/umu.deb' | sha256sum -c
           sudo apt-get install -y /tmp/python3-umu.deb /tmp/umu.deb
-          curl -fL --retry 3 -o /tmp/ge-proton.tar.gz https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-17/GE-Proton11-17-x86_64.tar.gz
-          echo '2ea856b78585da26858095001c2f41daae4b418c024d26aa752e7b260fe94c78  /tmp/ge-proton.tar.gz' | sha256sum -c
-          mkdir -p "$RUNNER_TEMP/proton"
-          tar -xzf /tmp/ge-proton.tar.gz -C "$RUNNER_TEMP/proton"
-          proton=$(find "$RUNNER_TEMP/proton" -maxdepth 3 -type f -name proton -print -quit)
-          test -n "$proton"
-          echo "PINNED_PROTON=$(dirname "$proton")" >> "$GITHUB_ENV"
+          export XDG_DATA_HOME="$RUNNER_TEMP/managed-download"
+          python3 hybrid/launcher.py acquire-proton
+          proton=$(python3 -c 'import json,os,pathlib; print(json.loads((pathlib.Path(os.environ["XDG_DATA_HOME"])/"firestorm-hybrid/settings.json").read_text())["proton"])')
+          test -x "$proton/proton"
+          echo "PINNED_PROTON=$proton" >> "$GITHUB_ENV"
           command -v umu-run
           vulkaninfo --summary || true
       - name: Execute official installer through pinned Proton (negative control)
