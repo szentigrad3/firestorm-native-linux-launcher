@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -19,11 +20,13 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = "2.0.0-alpha.5"
+VERSION = "2.0.0-alpha.6"
 DOWNLOAD_PAGE = "https://firestorm-servers.com/en/welcome/play"
 INSTALLER_URL = "https://app-cdn.firestorm-servers.com/launcher-tauri/Firestorm%20Launcher%20Setup.exe"
 LAUNCHER_NAMES = {"firestormlauncher.exe", "firestorm launcher.exe", "firestorm-launcher.exe"}
-COMPONENTS = {"webview2", "vcrun2022", "corefonts"}
+COMPONENTS = {"webview2", "vcrun2022", "corefonts", "d3dcompiler_47"}
+RELEASE_API = "https://api.github.com/repos/szentigrad3/firestorm-native-linux-launcher/releases?per_page=50"
+RELEASE_PAGE = "https://github.com/szentigrad3/firestorm-native-linux-launcher/releases"
 MAX_INSTALLER = 512 * 1024 * 1024
 
 def data_root():
@@ -95,6 +98,35 @@ def dependency_guidance(distro):
     if distro in {"ubuntu", "debian", "linuxmint", "pop"}:
         return "Debian family: check python3, python3-tk, gamemode and vulkan-tools. Install UMU using its upstream distribution instructions if unavailable."
     return "Install Python 3.10+, Tkinter and umu-run using your distribution or upstream instructions."
+
+def version_key(value):
+    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+))?", value)
+    if not match:
+        return None
+    major, minor, patch, stage, number = match.groups()
+    return (int(major), int(minor), int(patch), {"alpha": 0, "beta": 1, "rc": 2, None: 3}[stage], int(number or 0))
+
+def find_update(releases, current=VERSION, preview=False):
+    current_key = version_key(current)
+    if current_key is None or not isinstance(releases, list):
+        raise ValueError("Invalid version or release list.")
+    candidates = []
+    for release in releases:
+        if not isinstance(release, dict) or release.get("draft"):
+            continue
+        tag = release.get("tag_name")
+        key = version_key(tag) if isinstance(tag, str) else None
+        if key is None or key <= current_key or (not preview and (release.get("prerelease") or key[3] < 3)):
+            continue
+        expected = "firestorm-hybrid-" + tag.removeprefix("v") + ".tar.gz"
+        assets = {a.get("name") for a in release.get("assets", []) if isinstance(a, dict)}
+        if expected not in assets or expected + ".sha256" not in assets:
+            continue
+        candidates.append((key, tag, expected))
+    if not candidates:
+        return None
+    _, tag, asset = max(candidates)
+    return {"version": tag, "asset": asset, "page": RELEASE_PAGE + "/tag/" + tag}
 
 class HTTPSOnly(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -386,6 +418,15 @@ class Manager:
                 raise RuntimeError("Install or select the official launcher first.")
             self.run(exe, emit)
 
+    def check_updates(self, preview=False):
+        req = urllib.request.Request(RELEASE_API, headers={"User-Agent": "FirestormHybrid/" + VERSION,
+                                    "Accept": "application/vnd.github+json"})
+        with urllib.request.build_opener(HTTPSOnly()).open(req, timeout=20) as response:
+            data = response.read(2 * 1024 * 1024 + 1)
+        if len(data) > 2 * 1024 * 1024:
+            raise ValueError("Release metadata exceeded size limit.")
+        return find_update(json.loads(data), preview=preview)
+
     def launch_safe(self, emit=print):
         # Temporary recovery mode; never change persisted preferences.
         with self.locked():
@@ -617,6 +658,18 @@ def gui(manager, smoke=False):
                             command=lambda: start(lambda emit: emit("Report: " + str(manager.export_diagnostics()))))
     diagnostic.pack(side="left", padx=4)
     buttons.append(diagnostic)
+    updates = ttk.Frame(frame)
+    updates.pack(fill="x", pady=4)
+    def check_update(emit):
+        found = manager.check_updates(preview=True)
+        if found:
+            emit("Wrapper update available: " + found["version"] + "\n" + found["page"])
+        else:
+            emit("No newer compatible published wrapper package found.")
+    check_button = ttk.Button(updates, text="Check wrapper updates", command=lambda: start(check_update))
+    check_button.pack(side="left", padx=4)
+    buttons.append(check_button)
+    ttk.Button(updates, text="Open releases", command=lambda: webbrowser.open(RELEASE_PAGE)).pack(side="left")
     root.protocol("WM_DELETE_WINDOW", close)
     refresh()
     if smoke:
@@ -646,6 +699,8 @@ def main():
     commands.add_parser("export-diagnostics")
     commands.add_parser("status")
     commands.add_parser("doctor")
+    update = commands.add_parser("check-updates")
+    update.add_argument("--preview", action="store_true")
     install = commands.add_parser("install")
     install.add_argument("--file", help="Official installer already downloaded")
     commands.add_parser("launch")
@@ -678,7 +733,9 @@ def main():
                 if key == "resolution":
                     manager.resolution()
                 manager.save()
-        if args.command == "gui-smoke":
+        if args.command == "check-updates":
+            print(json.dumps(manager.check_updates(args.preview), indent=2))
+        elif args.command == "gui-smoke":
             gui(manager, smoke=True)
         elif args.command == "safe-launch":
             manager.launch_safe()
