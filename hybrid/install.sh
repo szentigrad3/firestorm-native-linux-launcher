@@ -49,6 +49,19 @@ if [ -s "$updater" ]; then
     mv -f "$updater" "$app/update.py"
 fi
 "$python" "$app/launcher.py" shortcut
+if [ -f "$app/update.py" ]; then
+    "$python" - "$app" "$data" <<'PY'
+import sys
+from pathlib import Path
+app, data = map(Path, sys.argv[1:])
+sys.path.insert(0, str(app))
+from launcher import desktop_arg
+target = data / "applications/firestorm-hybrid-updates.desktop"
+target.write_text("[Desktop Entry]\nType=Application\nName=Firestorm Linux Updates\n"
+                  "Exec=" + desktop_arg(sys.executable) + " " + desktop_arg(str(app / "update.py")) +
+                  " --gui\nIcon=system-software-update\nTerminal=false\nCategories=Game;Utility;\n", encoding="utf-8")
+PY
+fi
 echo "Installed: $app/launcher.py"
 echo "Open Firestorm Linux (Hybrid) from your application menu."
 echo "Rollback: run this installer with --rollback."
