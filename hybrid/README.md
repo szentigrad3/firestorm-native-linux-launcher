@@ -1,4 +1,4 @@
-# Firestorm Hybrid 2.0.0
+# Firestorm Hybrid 2.0.1
 
 Prepared release version: 2.0.0 (not yet published). RC2 direct startup was confirmed by the maintainer on CachyOS. Normal Play starts without a Linux window; first-run setup and launch errors show the compact tabbed settings UI. The prior RC1 behavior is retained as the optional `controlled-launch` mode. Alpha 16 has been confirmed by the maintainer to install, render the official dashboard and run World of Warcraft on CachyOS. AppImage installation and upgrade passed in extract-and-run CI. The final-version source preserves the known-working Proton and WebView configuration; it does not change the official launcher or game runtime. See the [project installation and migration guide](../README.md) for current instructions.
 
@@ -261,3 +261,13 @@ The single-file Python installer passed its complete installation/upgrade test i
 ## RC2: direct-first experience
 
 Normal `quick-launch` uses the existing blocking managed launch path without initializing Tk. The process still holds the session lock and logs UMU output. No second window appears on successful installed launches. Missing installations open a settings dialog and request confirmation before downloading. Runtime errors open the Activity tab. Separate Firestorm Linux Settings offers dark tabbed compatibility, setup, recovery and activity controls and explicit Save settings. The optional `start controlled-launch` retains the previous minimized controller, including its scoped Stop active session action. For direct launches a separate settings process cannot stop the existing runtime; use the official window or normal desktop recovery. The existing runtime settings, prefix and Steam executable path are unchanged. The automated no-display test uses a local launch callback, not an official game session.
+
+## Game connection report (2.0.1)
+
+In Firestorm Linux Settings, open **Recovery → Game connection report** and choose the directory containing the game executable. Copy the resulting JSON after reviewing it. The CLI equivalent is:
+
+```sh
+python3 ~/.local/share/firestorm-hybrid-app/launcher.py connection-report /path/to/game
+```
+
+The report reads only recognized game executable names, active build entries and allowlisted portal values in recognized WTF files. Other portal values are redacted; account settings, full paths and arbitrary config lines are not included. It does not contact a server, test login, change files or identify the correct portal for an expansion. This diagnostic is intended to help investigate BLZ51901016 and CAS errors, not to claim a fix for them.
