@@ -19,15 +19,21 @@ def main():
         root = Path(tmp)
         with patch.dict(os.environ, {"XDG_DATA_HOME": str(root / "data")}):
             source = Path(__file__).resolve().parent
-            subprocess.run(["sh", str(source / "install.sh")], check=True)
+            previous = os.environ.get("FIRESTORM_PREVIOUS_SOURCE")
+            installer_source = Path(previous).resolve() if previous else source
+            subprocess.run(["sh", str(installer_source / "install.sh")], check=True)
             app = root / "data/firestorm-hybrid-app"
             manager = Manager()
             current = app / "launcher.py"
-            original = current.read_bytes()
-            old = original.replace(('VERSION = "' + VERSION + '"').encode(),
-                                   b'VERSION = "2.0.0-alpha.1"', 1)
+            original = (source / "launcher.py").read_bytes()
+            if previous:
+                old = current.read_bytes()
+                assert b'VERSION = "2.0.0"' in old and VERSION == "2.0.1"
+            else:
+                old = original.replace(('VERSION = "' + VERSION + '"').encode(),
+                                       b'VERSION = "2.0.0-alpha.1"', 1)
+                current.write_bytes(old)
             assert old != original
-            current.write_bytes(old)
             manager.prefix.mkdir()
             sentinel = manager.prefix / "preserve-me.txt"
             sentinel.write_text("existing prefix")

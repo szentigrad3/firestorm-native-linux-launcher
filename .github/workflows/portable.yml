@@ -1,7 +1,7 @@
 name: Single-file Linux installer
 on:
   push:
-    branches: [v2-official-launcher]
+    branches: [v2-official-launcher, 'v2.0.*']
     paths: ['hybrid/portable.py', 'hybrid/build_portable.py', 'hybrid/install.sh', 'hybrid/launcher.py', 'hybrid/update.py', 'hybrid/setup_runtime.py', 'hybrid/build_package.py', 'hybrid/README.md', 'LICENSE', '.github/workflows/portable.yml']
 permissions:
   contents: read

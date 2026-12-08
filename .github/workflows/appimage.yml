@@ -1,8 +1,8 @@
 name: AppImage distribution
 on:
   push:
-    branches: [v2-official-launcher]
-    paths: ['hybrid/build_appimage.sh', 'hybrid/build_portable.py', 'hybrid/portable.py', 'hybrid/build_package.py', 'hybrid/launcher.py', 'hybrid/install.sh', 'hybrid/update.py', 'hybrid/setup_runtime.py', 'hybrid/README.md', 'LICENSE', 'RELEASE_NOTES_2.0.0.md', '.github/workflows/appimage.yml']
+    branches: [v2-official-launcher, 'v2.0.*']
+    paths: ['hybrid/build_appimage.sh', 'hybrid/build_portable.py', 'hybrid/portable.py', 'hybrid/build_package.py', 'hybrid/launcher.py', 'hybrid/install.sh', 'hybrid/update.py', 'hybrid/setup_runtime.py', 'hybrid/README.md', 'LICENSE', 'RELEASE_NOTES_*.md', '.github/workflows/appimage.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -51,7 +51,8 @@ jobs:
           cp dist/*.AppImage dist/*.AppImage.sha256 release-bundle/
           (cd release-bundle && sha256sum -c *.sha256 && sha256sum *.tar.gz *.pyz *.AppImage > SHA256SUMS && sha256sum -c SHA256SUMS)
           printf '%s\n' "$GITHUB_SHA" > release-bundle/SOURCE_COMMIT
-          cp RELEASE_NOTES_2.0.0.md release-bundle/
+          version=$(python3 -c 'import sys; sys.path.insert(0, "hybrid"); from launcher import VERSION; print(VERSION)')
+          cp "RELEASE_NOTES_$version.md" release-bundle/
       - uses: actions/upload-artifact@v4
         with:
           name: firestorm-release-bundle
