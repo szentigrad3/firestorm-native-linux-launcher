@@ -61,6 +61,13 @@ jobs:
           test -x "$app/firestorm-play"
           "$app/firestorm-play" --help
           python3 "$app/launcher.py" status
+          game="$RUNNER_TEMP/diagnostic-game"
+          mkdir -p "$game/WTF"
+          touch "$game/Wow.exe"
+          printf 'SET portal "EU"\nSET accountName "private@example.test"\n' > "$game/WTF/Config.wtf"
+          printf 'Active!DEC:1|Version!STRING:0\n1|10.2.7.12345\n' > "$game/.build.info"
+          python3 "$app/launcher.py" connection-report "$game" > "$RUNNER_TEMP/connection-report.json"
+          python3 -c 'import json,sys; s=open(sys.argv[1]).read(); r=json.loads(s); assert r["configuration"][0]["portal_values"]==["EU"]; assert r["build_info"][0]["active_entries"]==1; assert "private@example.test" not in s' "$RUNNER_TEMP/connection-report.json"
           python3 "$app/update.py" --help
           test -f "$app/update.py"
           xvfb-run -a python3 "$app/launcher.py" gui-smoke
