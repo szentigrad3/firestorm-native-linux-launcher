@@ -1,6 +1,9 @@
 import json
 from pathlib import Path
 import tempfile
+import subprocess
+import sys
+import os
 import unittest
 
 from connection_diagnostics import inspect_game, portal_value
@@ -46,6 +49,23 @@ class ConnectionDiagnosticsTests(unittest.TestCase):
         (self.root / "Wow.exe").unlink()
         with self.assertRaises(ValueError):
             inspect_game(self.root)
+
+    def test_installed_cli_does_not_create_prefix_or_settings(self):
+        launcher = Path(__file__).with_name("launcher.py")
+        data = self.root / "fresh-xdg"
+        result = subprocess.run([sys.executable, str(launcher), "connection-report", str(self.root)],
+                                env=dict(os.environ, XDG_DATA_HOME=str(data)), capture_output=True,
+                                text=True, check=True, timeout=10)
+        self.assertEqual(json.loads(result.stdout)["executables"], ["wow.exe"])
+        self.assertFalse(data.exists())
+
+    def test_symlinked_configuration_is_not_read(self):
+        secret = self.root / "private.txt"
+        secret.write_text('SET portal "EU"\n')
+        (self.root / "WTF/Config.wtf").symlink_to(secret)
+        config = inspect_game(self.root)["configuration"][0]
+        self.assertTrue(config["read_error"])
+        self.assertEqual(config["portal_values"], [])
 
     def test_portal_domain_boundary(self):
         for value in ("firestorm-servers.com.evil.test", "evilfirestorm-servers.com", "192.0.2.1"):
