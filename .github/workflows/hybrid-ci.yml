@@ -46,6 +46,18 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb xauth desktop-file-utils
       - name: Test complete installed update pipeline with local release fixture
         run: python3 hybrid/integration_update.py
+      - name: Check out exact published 2.0.0 source
+        if: startsWith(github.head_ref, 'v2.0.1-') || startsWith(github.ref, 'refs/heads/v2.0.1-')
+        uses: actions/checkout@v4
+        with:
+          ref: 289eb4ca1f23fb2a0acbe492b78b319875a04e84
+          path: previous-release
+          persist-credentials: false
+      - name: Verify stable 2.0.0 to 2.0.1 update and rollback
+        if: startsWith(github.head_ref, 'v2.0.1-') || startsWith(github.ref, 'refs/heads/v2.0.1-')
+        env:
+          FIRESTORM_PREVIOUS_SOURCE: ${{ github.workspace }}/previous-release/hybrid
+        run: python3 hybrid/integration_update.py
       - name: Test desktop install, rollback and real Tk display
         run: |
           export XDG_DATA_HOME="$(mktemp -d)"
@@ -61,6 +73,13 @@ jobs:
           test -x "$app/firestorm-play"
           "$app/firestorm-play" --help
           python3 "$app/launcher.py" status
+          game="$RUNNER_TEMP/diagnostic-game"
+          mkdir -p "$game/WTF"
+          touch "$game/Wow.exe"
+          printf 'SET portal "EU"\nSET accountName "private@example.test"\n' > "$game/WTF/Config.wtf"
+          printf 'Active!DEC:1|Version!STRING:0\n1|10.2.7.12345\n' > "$game/.build.info"
+          python3 "$app/launcher.py" connection-report "$game" > "$RUNNER_TEMP/connection-report.json"
+          python3 -c 'import json,sys; s=open(sys.argv[1]).read(); r=json.loads(s); assert r["configuration"][0]["portal_values"]==["EU"]; assert r["build_info"][0]["active_entries"]==1; assert "private@example.test" not in s' "$RUNNER_TEMP/connection-report.json"
           python3 "$app/update.py" --help
           test -f "$app/update.py"
           xvfb-run -a python3 "$app/launcher.py" gui-smoke

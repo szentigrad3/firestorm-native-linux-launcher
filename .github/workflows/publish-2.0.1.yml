@@ -1,0 +1,64 @@
+name: Publish verified Firestorm 2.0.1
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: "Type publish-v2.0.1 to authorize the public release"
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: publish-firestorm-2.0.1
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && inputs.confirmation == 'publish-v2.0.1'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE: 314b39ebc7eacb4dd3635cfcc7f09e487b395326
+      BUNDLE_RUN: '48186294026'
+      CORE_RUN: '48186307798'
+      PORTABLE_RUN: '48186294022'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact candidate build and upgrade validation
+        run: |
+          set -euo pipefail
+          for run in "$BUNDLE_RUN" "$CORE_RUN" "$PORTABLE_RUN"; do
+            gh api "repos/$GH_REPO/actions/runs/$run" | jq -e --arg source "$SOURCE" '.head_sha == $source and .status == "completed" and .conclusion == "success"'
+          done
+          git merge-base --is-ancestor "$SOURCE" HEAD
+          git diff --exit-code "$SOURCE" HEAD -- hybrid/launcher.py hybrid/install.sh hybrid/setup_runtime.py hybrid/update.py hybrid/README.md hybrid/portable.py hybrid/build_package.py hybrid/build_portable.py hybrid/build_appimage.sh LICENSE
+          if gh release view v2.0.1 >/dev/null 2>&1; then
+            echo "Release already exists; refusing overwrite."
+            exit 1
+          fi
+      - name: Retrieve original verified packages
+        run: |
+          set -euo pipefail
+          gh run download "$BUNDLE_RUN" --name firestorm-release-bundle --dir bundle
+          test "$(cat bundle/SOURCE_COMMIT)" = "$SOURCE"
+          cd bundle
+          sha256sum -c SHA256SUMS
+          sha256sum -c *.sha256
+          test -f firestorm-linux-2.0.1.pyz
+          test -f Firestorm-Linux-2.0.1-x86_64.AppImage
+          test -f firestorm-hybrid-2.0.1.tar.gz
+          python3 firestorm-linux-2.0.1.pyz --version | grep -Fx 2.0.1
+      - name: Create public release from tested source
+        run: |
+          set -euo pipefail
+          cp bundle/RELEASE_NOTES_2.0.1.md notes.md
+          printf '\nFinal 2.0.1 packages passed CI; startup was confirmed on CachyOS. The exact 2.0.0 upgrade and rollback checks passed; the diagnostic is not a login fix. Package source: %s.\n' "$SOURCE" >> notes.md
+          gh release create v2.0.1 --target "$SOURCE" --title "Firestorm Native Linux Launcher 2.0.1" --notes-file notes.md --draft bundle/*.pyz bundle/*.AppImage bundle/*.tar.gz bundle/*.sha256 bundle/SHA256SUMS bundle/SOURCE_COMMIT
+          gh release edit v2.0.1 --draft=false --latest

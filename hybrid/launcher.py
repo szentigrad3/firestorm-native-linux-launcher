@@ -2,6 +2,8 @@
 """Firestorm Linux hybrid launcher - experimental compatibility frontend."""
 import argparse
 import contextlib
+import csv
+import io
 import datetime
 import platform
 import fcntl
@@ -23,7 +25,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 RECOMMENDED_GE = "GE-Proton11-17"
 GE_ARCHIVE_ROOT = RECOMMENDED_GE + "-x86_64"
 GE_ARCHIVE_URL = "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-17/GE-Proton11-17-x86_64.tar.gz"
@@ -54,6 +56,80 @@ def check_pe(path):
             raise ValueError("Invalid Windows PE signature.")
 
 GAME_EXES = {"wow.exe", "wow-64.exe", "wowretail.exe", "wowclassic.exe", "wowclassic-64.exe"}
+
+DIAGNOSTIC_MAX_BYTES = 1024 * 1024
+DIAGNOSTIC_PORTAL = re.compile(r'^\s*SET\s+portal\s+"([^"]*)"\s*$', re.I)
+DIAGNOSTIC_REGION = re.compile(r"US|EU|KR|TW|CN|RU|SEA|PTR", re.I)
+DIAGNOSTIC_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*firestorm-servers\.com", re.I)
+DIAGNOSTIC_VERSION = re.compile(r"[0-9]{1,5}(?:\.[0-9]{1,8}){2,4}")
+
+def read_diagnostic_text(path):
+    if path.is_symlink() or not path.is_file():
+        raise OSError("not a regular file")
+    with path.open("rb") as handle:
+        data = handle.read(DIAGNOSTIC_MAX_BYTES + 1)
+    if len(data) > DIAGNOSTIC_MAX_BYTES:
+        raise ValueError("file too large")
+    return data.decode("utf-8-sig", errors="replace")
+
+def portal_value(value):
+    if DIAGNOSTIC_REGION.fullmatch(value):
+        return value.upper()
+    if DIAGNOSTIC_HOST.fullmatch(value):
+        return value.lower()
+    return "[non-Firestorm or unrecognised value redacted]"
+
+def inspect_config(path):
+    result = {"file": path.name.lower(), "portal_values": []}
+    try:
+        for line in read_diagnostic_text(path).splitlines():
+            match = DIAGNOSTIC_PORTAL.fullmatch(line)
+            if match:
+                value = portal_value(match.group(1))
+                if value not in result["portal_values"]:
+                    result["portal_values"].append(value)
+    except (OSError, ValueError):
+        result["read_error"] = True
+    return result
+
+def inspect_build(path):
+    result = {"present": True}
+    try:
+        rows = csv.DictReader(io.StringIO(read_diagnostic_text(path)), delimiter="|")
+        if not rows.fieldnames:
+            return dict(result, parse_error=True)
+        columns = {name.split("!", 1)[0].strip().casefold(): name for name in rows.fieldnames}
+        if "active" not in columns:
+            return dict(result, active_column_missing=True)
+        active = [row for row in rows if (row.get(columns["active"]) or "").strip() == "1"]
+        result["active_entries"] = len(active)
+        version_col = columns.get("version")
+        result["active_versions"] = sorted({v for row in active
+            if version_col and DIAGNOSTIC_VERSION.fullmatch(v := (row.get(version_col) or "").strip())})
+    except (OSError, ValueError, csv.Error):
+        result["read_error"] = True
+    return result
+
+def inspect_game(directory):
+    root = Path(directory).expanduser()
+    if not root.is_dir():
+        raise ValueError("Select an existing game directory.")
+    entries = list(root.iterdir())
+    exes = sorted({p.name.lower() for p in entries if p.name.lower() in GAME_EXES and p.is_file()})
+    if not exes:
+        raise ValueError("Select the directory containing the WoW executable, not its parent.")
+    builds = [p for p in entries if p.name.lower() == ".build.info"]
+    wtf = [p for p in entries if p.name.lower() == "wtf" and p.is_dir() and not p.is_symlink()]
+    configs = []
+    for folder in sorted(wtf, key=lambda p: p.name):
+        for path in sorted(folder.iterdir(), key=lambda p: p.name.lower()):
+            if path.is_file() and re.fullmatch(r"(?:config|firestorm|fs[0-9]{1,8})\.wtf", path.name, re.I):
+                configs.append(inspect_config(path))
+    return {"schema": 1, "executables": exes,
+            "build_info": [inspect_build(p) for p in sorted(builds, key=lambda p: p.name)] or [{"present": False}],
+            "configuration": configs,
+            "note": "Read-only inspection; no server connectivity or authentication test performed."}
+
 
 def game_folder(path):
     path = Path(path).expanduser().resolve()
@@ -1055,6 +1131,34 @@ def gui(manager, smoke=False, quick=False, initial_message="", first_run=False):
                             command=lambda: start(lambda emit: emit("Report: " + str(manager.export_diagnostics()))))
     diagnostic.pack(anchor="w", pady=8)
     buttons.append(diagnostic)
+    def inspect_connection():
+        directory = filedialog.askdirectory(title="Select the folder containing WoW.exe")
+        if not directory:
+            return
+        try:
+            report = json.dumps(inspect_game(directory), indent=2)
+        except (OSError, ValueError):
+            messagebox.showerror("Game connection report", "Select the readable folder containing the game executable.")
+            return
+        # Keep this report separate from general activity logs, which can contain paths.
+        dialog = tk.Toplevel(root)
+        dialog.title("Game connection report")
+        dialog.geometry("640x460")
+        body = ttk.Frame(dialog, padding=12)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="Read-only report. Review before sharing. No network or login test was performed.", wraplength=580).pack(anchor="w", pady=(0, 8))
+        report_box = tk.Text(body, wrap="word", background=panel, foreground=text, relief="flat", padx=8, pady=8)
+        report_box.insert("1.0", report)
+        report_box.configure(state="disabled")
+        report_box.pack(fill="both", expand=True)
+        def copy_report():
+            root.clipboard_clear()
+            root.clipboard_append(report)
+        ttk.Button(body, text="Copy report", command=copy_report).pack(side="left", pady=8)
+        ttk.Button(body, text="Close", command=dialog.destroy).pack(side="right", pady=8)
+    connection_button = ttk.Button(recovery_page, text="Game connection report", command=inspect_connection)
+    connection_button.pack(anchor="w", pady=2)
+    buttons.append(connection_button)
     updates = ttk.Frame(launch_page)
     updates.pack(fill="x", pady=4)
     def steam_setup():
@@ -1154,6 +1258,8 @@ def main():
     commands.add_parser("prepare-webview")
     commands.add_parser("acquire-proton")
     commands.add_parser("export-diagnostics")
+    connection = commands.add_parser("connection-report", help="Read-only game portal and build information; no network requests.")
+    connection.add_argument("game_directory")
     commands.add_parser("status")
     commands.add_parser("doctor")
     update = commands.add_parser("check-updates")
@@ -1181,6 +1287,12 @@ def main():
     select.add_argument("path")
     args = parser.parse_args()
     try:
+        if args.command == "connection-report":
+            try:
+                print(json.dumps(inspect_game(args.game_directory), indent=2))
+            except (OSError, ValueError):
+                parser.exit(1, "Cannot inspect directory. Select the readable folder containing the game executable.\n")
+            return 0
         manager = Manager()
         if args.proton is not None:
             manager.settings["proton"] = args.proton
