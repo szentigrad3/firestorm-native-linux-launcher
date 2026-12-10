@@ -25,7 +25,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = "2.0.2"
+VERSION = "2.0.3"
 RECOMMENDED_GE = "GE-Proton11-17"
 GE_ARCHIVE_ROOT = RECOMMENDED_GE + "-x86_64"
 GE_ARCHIVE_URL = "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-17/GE-Proton11-17-x86_64.tar.gz"
@@ -56,6 +56,45 @@ def check_pe(path):
             raise ValueError("Invalid Windows PE signature.")
 
 GAME_EXES = {"wow.exe", "wow-64.exe", "wowretail.exe", "wowclassic.exe", "wowclassic-64.exe"}
+
+# Renamed clients are candidates, not proof of authenticity. Never automatically
+# execute a file on the basis of its name.
+RENAMED_GAME_EXE = re.compile(r"(?:world[ _.-]*of[ _.-]*warcraft|wow)(?:[ _.-]*(?:midnight|retail|classic|firestorm|64|x64|\d+(?:[._-]\d+)*))*\.exe", re.I)
+
+def recognized_game_exe(path):
+    if not path.is_file():
+        return False
+    if path.name.casefold() in GAME_EXES:
+        return True
+    if not RENAMED_GAME_EXE.fullmatch(path.name):
+        return False
+    try:
+        check_pe(path)
+        return True
+    except (OSError, ValueError):
+        return False
+
+def explicit_game_exe(path):
+    path = Path(path).expanduser()
+    if path.suffix.casefold() != ".exe" or not path.is_file():
+        raise ValueError("Choose the actual Windows game executable (.exe).")
+    check_pe(path)
+    return path.resolve()
+
+STEAM_CACHE_KEYS = ("STEAM_COMPAT_TRANSCODED_MEDIA_PATH", "STEAM_COMPAT_MEDIA_PATH",
+                    "STEAM_FOSSILIZE_DUMP_PATH", "DXVK_STATE_CACHE_PATH")
+
+def gaming_environment_report(env=None):
+    env = os.environ if env is None else env
+    cache = {key: bool(env.get(key)) for key in STEAM_CACHE_KEYS}
+    return {"steam_session_indicators": {key: bool(env.get(key)) for key in
+                ("SteamAppId", "SteamGameId", "STEAM_GAME_DISPLAY_0", "GAMESCOPE_WAYLAND_DISPLAY")},
+            "gamescope_desktop": "gamescope" in env.get("XDG_CURRENT_DESKTOP", "").casefold(),
+            "x11_available": bool(env.get("DISPLAY")),
+            "wayland_available": bool(env.get("WAYLAND_DISPLAY")),
+            "shader_cache_variables_present": cache,
+            "any_shader_cache_variable": any(cache.values()),
+            "note": "Presence only, not proof of Gaming Mode or window visibility. UMU documents shader pre-caching as a Steam-mode window-management requirement."}
 
 DIAGNOSTIC_MAX_BYTES = 1024 * 1024
 DIAGNOSTIC_PORTAL = re.compile(r'^\s*SET\s+portal(?:\s*=\s*|\s+)"([^"]*)"\s*$', re.I)
@@ -115,7 +154,7 @@ def resolve_game_selection(selection):
     root = Path(selection).expanduser()
     if root.is_file():
         if root.name.casefold() not in GAME_EXES:
-            raise ValueError("Select a recognised WoW executable (for example Wow.exe).")
+            explicit_game_exe(root)
         return root.parent, root.parent
     if not root.is_dir():
         raise ValueError("Select a readable Linux game folder or WoW executable; Windows drive letters are not Linux paths.")
@@ -161,9 +200,15 @@ def resolve_game_selection(selection):
 def inspect_game(directory):
     root, selected = resolve_game_selection(directory)
     entries = list(root.iterdir())
-    exes = sorted({p.name.lower() for p in entries if p.name.lower() in GAME_EXES and p.is_file()})
+    exes = sorted({p.name.lower() for p in entries if recognized_game_exe(p)})
+    selected_file = Path(directory).expanduser()
+    explicitly_selected = selected_file.is_file()
+    if explicitly_selected and selected_file.name.casefold() not in exes:
+        # An explicitly selected valid PE may be a renamed client. Its arbitrary
+        # filename is not exported, and we do not assert that it is WoW.
+        exes.append("custom-executable.exe")
     if not exes:
-        raise ValueError("No readable WoW executable found.")
+        raise ValueError("No recognized WoW executable found. Select the actual .exe directly, even if renamed.")
     builds = [p for p in entries if p.name.lower() == ".build.info"]
     build_location = "game_directory"
     # Retail-style layouts often place .build.info one level above the executable.
@@ -181,7 +226,7 @@ def inspect_game(directory):
         for path in sorted(folder.iterdir(), key=lambda p: p.name.lower()):
             if path.is_file() and re.fullmatch(r"(?:config|firestorm|fs[0-9]{1,8})\.wtf", path.name, re.I):
                 configs.append(inspect_config(path))
-    return {"schema": 2, "executables": exes,
+    return {"schema": 3, "executables": exes,
             "build_info": [inspect_build(p) for p in sorted(builds, key=lambda p: p.name)] or [{"present": False}],
             "build_info_location": build_location if builds else "not_found",
             "configuration": configs,
@@ -192,7 +237,7 @@ def game_folder(path):
     if not path.is_dir():
         return False
     try:
-        return any(p.is_file() and p.name.casefold() in GAME_EXES for p in path.iterdir())
+        return any(recognized_game_exe(p) for p in path.iterdir())
     except OSError:
         return False
 
@@ -399,7 +444,7 @@ class Manager:
                     and not (Path(directory) / d).is_symlink())
                 if len(Path(directory).relative_to(root).parts) >= 3:
                     dirs[:] = []
-                if any(name.casefold() in GAME_EXES for name in files) and game_folder(directory):
+                if any(name.casefold() in GAME_EXES or RENAMED_GAME_EXE.fullmatch(name) for name in files) and game_folder(directory):
                     found.add(str(Path(directory).resolve()))
                     dirs[:] = []
         return sorted(found)
@@ -790,7 +835,7 @@ class Manager:
             with self._session_guard:
                 self._session_process = None
 
-    def run_command(self, arguments, cwd, emit=print, performance=False):
+    def run_command(self, arguments, cwd, emit=print, performance=False, extra_library=None, session_owner=None):
         runner = self.runner()
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         log = self.logdir / (stamp + ".log")
@@ -798,6 +843,12 @@ class Manager:
         with log.open("x", encoding="utf-8") as handle:
             os.chmod(log, 0o600)
             env = self.environment(performance)
+            if extra_library is not None:
+                path = str(Path(extra_library).resolve())
+                if ":" in path:
+                    raise ValueError("Game directory contains a colon; cannot expose it safely to the container.")
+                existing = env.get("STEAM_COMPAT_LIBRARY_PATHS", "").split(":")
+                env["STEAM_COMPAT_LIBRARY_PATHS"] = ":".join(dict.fromkeys([p for p in existing if p] + [path]))
             command = [runner, *arguments]
             if performance:
                 for setting, executable in (("gamemode", "gamemoderun"), ("mangohud", "mangohud")):
@@ -812,8 +863,9 @@ class Manager:
                         raise RuntimeError("Gamescope selected but not installed.")
                     width, height = self.resolution()
                     command = [tool, "-w", str(width), "-h", str(height), "--", *command]
-            if self.interactive_sessions:
-                result = self._run_interactive(command, env, cwd, handle)
+            owner = session_owner if session_owner is not None else self
+            if owner.interactive_sessions:
+                result = owner._run_interactive(command, env, cwd, handle)
             else:
                 result = subprocess.run(command, env=env,
                                         cwd=cwd, stdout=handle,
@@ -886,6 +938,26 @@ class Manager:
             raise ValueError("Release metadata exceeded size limit.")
         return find_update(json.loads(data), preview=preview)
 
+    def direct_game_comparison(self, executable, proton, emit=print):
+        # Explicit diagnostic route only. Never change or migrate the official prefix.
+        executable = explicit_game_exe(executable)
+        runner = Path(proton).expanduser()
+        if not runner.is_absolute() or not (runner / "proton").is_file():
+            raise ValueError("Select an absolute directory containing a local Proton executable.")
+        runner = runner.resolve()
+        # Keep different runner paths in different test prefixes.
+        key = hashlib.sha256(os.fsencode(runner)).hexdigest()[:20]
+        with self.locked():
+            comparison = Manager(self.root / "game-comparison" / key)
+            comparison.settings.update(proton=str(runner), webview="default", gamemode="off",
+                                       mangohud="off", gamescope="off")
+            emit("Direct UMU comparison: separate prefix; official launcher settings unchanged.")
+            emit("The game itself may write to its own folder. Use Steam direct launch as a separate comparison.")
+            with comparison.locked():
+                comparison.prefix.mkdir(mode=0o700, exist_ok=True)
+                comparison.run_command([str(executable)], executable.parent, emit,
+                                       performance=False, extra_library=executable.parent, session_owner=self)
+
     def launch_safe(self, emit=print, profile="software"):
         # Temporary recovery mode; never change persisted preferences.
         if profile not in ("software", "opengl", "x11"):
@@ -920,6 +992,7 @@ class Manager:
                   "recommended_installed": system["recommended_installed"],
                   "profiles": {k: self.settings[k] for k in ("gamemode", "mangohud", "gamescope")},
                   "selected_runner_name": Path(self.settings["proton"]).name if self.settings["proton"] else "UMU default",
+                  "gaming_environment": gaming_environment_report(),
                   "x11_available": bool(os.environ.get("DISPLAY")),
                   "wayland_available": bool(os.environ.get("WAYLAND_DISPLAY")),
                   "inherited_wayland_override": any(os.environ.get(k) for k in ("PROTON_USE_WAYLAND", "PROTON_ENABLE_WAYLAND")),
@@ -1092,22 +1165,23 @@ def gui(manager, smoke=False, quick=False, initial_message="", first_run=False):
         output.insert("end", message + "\n")
         output.see("end")
         output.configure(state="disabled")
-    def start(action):
+    def start(action, save_preferences=True):
         nonlocal busy
         if busy:
             return
-        manager.settings["proton"] = proton.get().strip()
-        manager.settings["webview"] = webview.get()
-        manager.settings["gamemode"] = "on" if gamemode.get() else "off"
-        manager.settings["mangohud"] = "on" if mango.get() else "off"
-        manager.settings["gamescope"] = "on" if scope.get() else "off"
-        manager.settings["resolution"] = resolution.get().strip()
-        try:
-            manager.resolution()
-            manager.save()
-        except (OSError, ValueError) as exc:
-            messagebox.showerror("Settings error", str(exc))
-            return
+        if save_preferences:
+            manager.settings["proton"] = proton.get().strip()
+            manager.settings["webview"] = webview.get()
+            manager.settings["gamemode"] = "on" if gamemode.get() else "off"
+            manager.settings["mangohud"] = "on" if mango.get() else "off"
+            manager.settings["gamescope"] = "on" if scope.get() else "off"
+            manager.settings["resolution"] = resolution.get().strip()
+            try:
+                manager.resolution()
+                manager.save()
+            except (OSError, ValueError) as exc:
+                messagebox.showerror("Settings error", str(exc))
+                return
         busy = True
         tabs.select(activity_page)
         for button in buttons:
@@ -1242,7 +1316,7 @@ def gui(manager, smoke=False, quick=False, initial_message="", first_run=False):
     diagnostic.pack(anchor="w", pady=8)
     buttons.append(diagnostic)
     def inspect_connection():
-        choice = messagebox.askyesnocancel("Game connection report", "Choose a game folder?\nYes: folder (including custom or nested installations)\nNo: select WoW.exe directly")
+        choice = messagebox.askyesnocancel("Game connection report", "Choose a game folder?\nYes: folder (including custom or nested installations)\nNo: select the actual game .exe, even if renamed")
         if choice is None:
             return
         directory = (filedialog.askdirectory(title="Select the game folder or its parent") if choice else
@@ -1250,7 +1324,9 @@ def gui(manager, smoke=False, quick=False, initial_message="", first_run=False):
         if not directory:
             return
         try:
-            report = json.dumps(inspect_game(directory), indent=2)
+            data = inspect_game(directory)
+            data["gaming_environment"] = gaming_environment_report()
+            report = json.dumps(data, indent=2)
         except ValueError as exc:
             messagebox.showerror("Game connection report", str(exc))
             return
@@ -1276,6 +1352,50 @@ def gui(manager, smoke=False, quick=False, initial_message="", first_run=False):
     connection_button = ttk.Button(recovery_page, text="Game connection report", command=inspect_connection)
     connection_button.pack(anchor="w", pady=2)
     buttons.append(connection_button)
+    def gaming_report():
+        report = json.dumps(gaming_environment_report(), indent=2)
+        root.clipboard_clear()
+        root.clipboard_append(report)
+        messagebox.showinfo("Gaming Mode report", "Copied a presence-only report. If Gaming Mode is black, check Steam shader pre-caching, disable nested Gamescope and try X11/software recovery. This does not confirm the cause. Generate from the affected session if possible.")
+    ttk.Button(recovery_page, text="Copy Gaming Mode report", command=gaming_report).pack(anchor="w", pady=2)
+    def direct_comparison_dialog():
+        executable = filedialog.askopenfilename(title="Select your trusted Firestorm game executable",
+                                                filetypes=[("Windows executable", "*.exe *.EXE"), ("All files", "*")])
+        if not executable:
+            return
+        try:
+            explicit_game_exe(executable)
+        except (OSError, ValueError):
+            messagebox.showerror("Direct game comparison", "Select a valid Windows PE game executable.")
+            return
+        dialog = tk.Toplevel(root)
+        dialog.title("Direct game comparison")
+        dialog.transient(root)
+        dialog.grab_set()
+        body = ttk.Frame(dialog, padding=16)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="Choose a local Proton runner for this experiment only. The official launcher prefix and saved settings are not changed.", wraplength=480).pack(anchor="w", pady=(0, 8))
+        selected = tk.StringVar(value=manager.settings["proton"] if Path(manager.settings["proton"]).is_absolute() else "")
+        ttk.Combobox(body, textvariable=selected, values=manager.installed_runners(), width=42).pack(fill="x", pady=4)
+        def browse():
+            path = filedialog.askdirectory(parent=dialog, title="Choose folder containing proton")
+            if path:
+                selected.set(path)
+        ttk.Button(body, text="Browse Proton", command=browse).pack(anchor="w", pady=4)
+        def launch_test():
+            runner = Path(selected.get()).expanduser()
+            if not runner.is_absolute() or not (runner / "proton").is_file():
+                messagebox.showerror("Direct game comparison", "Choose a local Proton directory containing proton.", parent=dialog)
+                return
+            if not messagebox.askyesno("Run direct comparison?", "Close the official launcher and other game sessions first. Run only a trusted game executable. The game may write its own settings, and Proton may download runtime components. A separate test prefix will be used. Continue?", parent=dialog):
+                return
+            dialog.destroy()
+            start(lambda emit: manager.direct_game_comparison(executable, runner, emit), save_preferences=False)
+        ttk.Button(body, text="Run comparison", command=launch_test, style="Primary.TButton").pack(side="left", pady=8)
+        ttk.Button(body, text="Cancel", command=dialog.destroy).pack(side="right", pady=8)
+    comparison_button = ttk.Button(recovery_page, text="Direct game comparison", command=direct_comparison_dialog)
+    comparison_button.pack(anchor="w", pady=2)
+    buttons.append(comparison_button)
     updates = ttk.Frame(launch_page)
     updates.pack(fill="x", pady=4)
     def steam_setup():
@@ -1377,6 +1497,10 @@ def main():
     commands.add_parser("export-diagnostics")
     connection = commands.add_parser("connection-report", help="Read-only game portal and build information; no network requests.")
     connection.add_argument("game_directory", help="Game folder, parent folder, or exact WoW executable")
+    commands.add_parser("gaming-report", help="Privacy-filtered Steam/Gamescope environment presence report.")
+    comparison = commands.add_parser("direct-game-comparison", help="Explicit direct UMU game test in a separate runner-specific prefix.")
+    comparison.add_argument("executable")
+    comparison.add_argument("--runner", required=True, help="Absolute local Proton directory")
     commands.add_parser("status")
     commands.add_parser("doctor")
     update = commands.add_parser("check-updates")
@@ -1411,6 +1535,12 @@ def main():
                 parser.exit(1, str(exc) + "\n")
             except OSError:
                 parser.exit(1, "Cannot read selected game storage. Check mount and permissions.\n")
+            return 0
+        if args.command == "gaming-report":
+            print(json.dumps(gaming_environment_report(), indent=2))
+            return 0
+        if args.command == "direct-game-comparison":
+            Manager().direct_game_comparison(args.executable, args.runner)
             return 0
         manager = Manager()
         if args.proton is not None:
