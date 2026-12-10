@@ -174,7 +174,7 @@ def main():
                                 messagebox.showerror("UMU setup failed", str(exc), parent=root)
                     finally:
                         root.destroy()
-            if runtime_command(args.arguments) in ("install", "open", "launch", "safe-launch", "prepare-webview", "repair") and not any(a in ("-h", "--help") for a in args.arguments):
+            if runtime_command(args.arguments) in ("install", "open", "launch", "safe-launch", "prepare-webview", "repair", "direct-game-comparison") and not any(a in ("-h", "--help") for a in args.arguments):
                 blocker = managed_umu_blocker(manager)
                 if blocker:
                     raise RuntimeError(blocker)

@@ -1,0 +1,3 @@
+# Firestorm Linux 2.0.3 — development candidate
+
+Recognizes versioned World of Warcraft executable names and accepts explicitly selected renamed PE executables for read-only diagnostics without exporting unknown filenames. Adds a Steam/Gamescope environment presence report and an opt-in direct UMU game comparison with a separate per-runner prefix, no WebView2 or performance wrappers and explicit game-directory exposure. Official launcher startup and default runner remain unchanged. Direct game testing may write game configuration; use only an existing trusted Firestorm client. No confirmed fix for the Gaming Mode dark window, BLZ51901016 or BLZ51903006. Physical Steam Deck testing pending.
