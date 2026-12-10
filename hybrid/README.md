@@ -1,6 +1,6 @@
-# Firestorm Hybrid 2.0.1
+# Firestorm Hybrid 2.0.2
 
-Stable release: 2.0.0 (published). Version 2.0.1 is a development update. RC2 direct startup was confirmed by the maintainer on CachyOS. Normal Play starts without a Linux window; first-run setup and launch errors show the compact tabbed settings UI. The prior RC1 behavior is retained as the optional `controlled-launch` mode. Alpha 16 has been confirmed by the maintainer to install, render the official dashboard and run World of Warcraft on CachyOS. AppImage installation and upgrade passed in extract-and-run CI. The final-version source preserves the known-working Proton and WebView configuration; it does not change the official launcher or game runtime. See the [project installation and migration guide](../README.md) for current instructions.
+Stable release: 2.0.1 (published). Version 2.0.2 is in development. RC2 direct startup was confirmed by the maintainer on CachyOS. Normal Play starts without a Linux window; first-run setup and launch errors show the compact tabbed settings UI. The prior RC1 behavior is retained as the optional `controlled-launch` mode. Alpha 16 has been confirmed by the maintainer to install, render the official dashboard and run World of Warcraft on CachyOS. AppImage installation and upgrade passed in extract-and-run CI. The final-version source preserves the known-working Proton and WebView configuration; it does not change the official launcher or game runtime. See the [project installation and migration guide](../README.md) for current instructions.
 
 The remaining sections are chronological development notes. Earlier statements about missing tests or experimental defaults describe their respective historical versions, not current status. Steam client execution, real official launcher self-update and game patching remain unverified.
 
@@ -271,3 +271,7 @@ python3 ~/.local/share/firestorm-hybrid-app/launcher.py connection-report /path/
 ```
 
 The report reads only recognized game executable names, active build entries and allowlisted portal values in recognized WTF files. Other portal values are redacted; account settings, full paths and arbitrary config lines are not included. It does not contact a server, test login, change files or identify the correct portal for an expansion. This diagnostic is intended to help investigate BLZ51901016 and CAS errors, not to claim a fix for them.
+
+## Game connection report (2.0.2)
+
+Choose a parent directory, the exact game directory, or the actual WoW executable. Parent searches are bounded and reject ambiguous installations. A retail-style parent `.build.info` may be read; full file paths and account data are not exported. Select an accessible Linux path, not a Windows drive-letter path. Compatibility offers Browse Proton and Refresh list for local Proton directories, including Steam libraries on mounted storage. Local detection does not certify a runner's compatibility. No authentication or network changes are made.
