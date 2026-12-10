@@ -835,7 +835,7 @@ class Manager:
             with self._session_guard:
                 self._session_process = None
 
-    def run_command(self, arguments, cwd, emit=print, performance=False, extra_library=None):
+    def run_command(self, arguments, cwd, emit=print, performance=False, extra_library=None, session_owner=None):
         runner = self.runner()
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         log = self.logdir / (stamp + ".log")
@@ -863,8 +863,9 @@ class Manager:
                         raise RuntimeError("Gamescope selected but not installed.")
                     width, height = self.resolution()
                     command = [tool, "-w", str(width), "-h", str(height), "--", *command]
-            if self.interactive_sessions:
-                result = self._run_interactive(command, env, cwd, handle)
+            owner = session_owner if session_owner is not None else self
+            if owner.interactive_sessions:
+                result = owner._run_interactive(command, env, cwd, handle)
             else:
                 result = subprocess.run(command, env=env,
                                         cwd=cwd, stdout=handle,
@@ -955,7 +956,7 @@ class Manager:
             with comparison.locked():
                 comparison.prefix.mkdir(mode=0o700, exist_ok=True)
                 comparison.run_command([str(executable)], executable.parent, emit,
-                                       performance=False, extra_library=executable.parent)
+                                       performance=False, extra_library=executable.parent, session_owner=self)
 
     def launch_safe(self, emit=print, profile="software"):
         # Temporary recovery mode; never change persisted preferences.
@@ -1164,22 +1165,23 @@ def gui(manager, smoke=False, quick=False, initial_message="", first_run=False):
         output.insert("end", message + "\n")
         output.see("end")
         output.configure(state="disabled")
-    def start(action):
+    def start(action, save_preferences=True):
         nonlocal busy
         if busy:
             return
-        manager.settings["proton"] = proton.get().strip()
-        manager.settings["webview"] = webview.get()
-        manager.settings["gamemode"] = "on" if gamemode.get() else "off"
-        manager.settings["mangohud"] = "on" if mango.get() else "off"
-        manager.settings["gamescope"] = "on" if scope.get() else "off"
-        manager.settings["resolution"] = resolution.get().strip()
-        try:
-            manager.resolution()
-            manager.save()
-        except (OSError, ValueError) as exc:
-            messagebox.showerror("Settings error", str(exc))
-            return
+        if save_preferences:
+            manager.settings["proton"] = proton.get().strip()
+            manager.settings["webview"] = webview.get()
+            manager.settings["gamemode"] = "on" if gamemode.get() else "off"
+            manager.settings["mangohud"] = "on" if mango.get() else "off"
+            manager.settings["gamescope"] = "on" if scope.get() else "off"
+            manager.settings["resolution"] = resolution.get().strip()
+            try:
+                manager.resolution()
+                manager.save()
+            except (OSError, ValueError) as exc:
+                messagebox.showerror("Settings error", str(exc))
+                return
         busy = True
         tabs.select(activity_page)
         for button in buttons:
@@ -1356,6 +1358,44 @@ def gui(manager, smoke=False, quick=False, initial_message="", first_run=False):
         root.clipboard_append(report)
         messagebox.showinfo("Gaming Mode report", "Copied a presence-only report. If Gaming Mode is black, check Steam shader pre-caching, disable nested Gamescope and try X11/software recovery. This does not confirm the cause. Generate from the affected session if possible.")
     ttk.Button(recovery_page, text="Copy Gaming Mode report", command=gaming_report).pack(anchor="w", pady=2)
+    def direct_comparison_dialog():
+        executable = filedialog.askopenfilename(title="Select your trusted Firestorm game executable",
+                                                filetypes=[("Windows executable", "*.exe *.EXE"), ("All files", "*")])
+        if not executable:
+            return
+        try:
+            explicit_game_exe(executable)
+        except (OSError, ValueError):
+            messagebox.showerror("Direct game comparison", "Select a valid Windows PE game executable.")
+            return
+        dialog = tk.Toplevel(root)
+        dialog.title("Direct game comparison")
+        dialog.transient(root)
+        dialog.grab_set()
+        body = ttk.Frame(dialog, padding=16)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="Choose a local Proton runner for this experiment only. The official launcher prefix and saved settings are not changed.", wraplength=480).pack(anchor="w", pady=(0, 8))
+        selected = tk.StringVar(value=manager.settings["proton"] if Path(manager.settings["proton"]).is_absolute() else "")
+        ttk.Combobox(body, textvariable=selected, values=manager.installed_runners(), width=42).pack(fill="x", pady=4)
+        def browse():
+            path = filedialog.askdirectory(parent=dialog, title="Choose folder containing proton")
+            if path:
+                selected.set(path)
+        ttk.Button(body, text="Browse Proton", command=browse).pack(anchor="w", pady=4)
+        def launch_test():
+            runner = Path(selected.get()).expanduser()
+            if not runner.is_absolute() or not (runner / "proton").is_file():
+                messagebox.showerror("Direct game comparison", "Choose a local Proton directory containing proton.", parent=dialog)
+                return
+            if not messagebox.askyesno("Run direct comparison?", "Close the official launcher and other game sessions first. Run only a trusted game executable. The game may write its own settings, and Proton may download runtime components. A separate test prefix will be used. Continue?", parent=dialog):
+                return
+            dialog.destroy()
+            start(lambda emit: manager.direct_game_comparison(executable, runner, emit), save_preferences=False)
+        ttk.Button(body, text="Run comparison", command=launch_test, style="Primary.TButton").pack(side="left", pady=8)
+        ttk.Button(body, text="Cancel", command=dialog.destroy).pack(side="right", pady=8)
+    comparison_button = ttk.Button(recovery_page, text="Direct game comparison", command=direct_comparison_dialog)
+    comparison_button.pack(anchor="w", pady=2)
+    buttons.append(comparison_button)
     updates = ttk.Frame(launch_page)
     updates.pack(fill="x", pady=4)
     def steam_setup():

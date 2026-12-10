@@ -74,6 +74,7 @@ class CompatibilityTests(unittest.TestCase):
             self.assertEqual(args, [str(exe)])
             self.assertEqual(cwd, game)
             self.assertEqual(options["extra_library"], game)
+            self.assertIs(options["session_owner"], manager)
             self.assertEqual(manager.config.read_bytes(), original)
             self.assertFalse(manager.prefix.exists())
 

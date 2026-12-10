@@ -46,18 +46,18 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb xauth desktop-file-utils
       - name: Test complete installed update pipeline with local release fixture
         run: python3 hybrid/integration_update.py
-      - name: Check out exact published 2.0.1 source
-        if: startsWith(github.head_ref, 'v2.0.2-') || startsWith(github.ref, 'refs/heads/v2.0.2-')
+      - name: Check out exact published 2.0.2 source
+        if: startsWith(github.head_ref, 'v2.0.3-') || startsWith(github.ref, 'refs/heads/v2.0.3-')
         uses: actions/checkout@v4
         with:
-          ref: 314b39ebc7eacb4dd3635cfcc7f09e487b395326
+          ref: 840442a2a031b8f825137b69b027ed65d14e5f69
           path: previous-release
           persist-credentials: false
-      - name: Verify stable 2.0.1 to 2.0.2 update and rollback
-        if: startsWith(github.head_ref, 'v2.0.2-') || startsWith(github.ref, 'refs/heads/v2.0.2-')
+      - name: Verify stable 2.0.2 to 2.0.3 update and rollback
+        if: startsWith(github.head_ref, 'v2.0.3-') || startsWith(github.ref, 'refs/heads/v2.0.3-')
         env:
           FIRESTORM_PREVIOUS_SOURCE: ${{ github.workspace }}/previous-release/hybrid
-          FIRESTORM_PREVIOUS_VERSION: "2.0.1"
+          FIRESTORM_PREVIOUS_VERSION: "2.0.2"
         run: python3 hybrid/integration_update.py
       - name: Test desktop install, rollback and real Tk display
         run: |
@@ -77,13 +77,23 @@ jobs:
           library="$RUNNER_TEMP/custom SD card"
           game="$library/Midnight/_retail_"
           mkdir -p "$game/WTF"
-          touch "$game/Wow.EXE"
+          python3 - "$game/World of Warcraft 12.0.7.exe" <<'PY'
+          import sys
+          from pathlib import Path
+          data = bytearray(128)
+          data[:2] = b"MZ"
+          data[60:64] = (64).to_bytes(4, "little")
+          data[64:68] = b"PE\x00\x00"
+          Path(sys.argv[1]).write_bytes(data)
+          PY
           printf 'SET portal="EU"\nSET accountName "private@example.test"\n' > "$game/WTF/Config.wtf"
           printf 'Active!DEC:1|Version!STRING:0\n1|12.0.7.12345\n' > "$library/Midnight/.build.info"
           python3 "$app/launcher.py" connection-report "$library" > "$RUNNER_TEMP/connection-report.json"
-          python3 "$app/launcher.py" connection-report "$game/Wow.EXE" > "$RUNNER_TEMP/connection-exe.json"
+          python3 "$app/launcher.py" connection-report "$game/World of Warcraft 12.0.7.exe" > "$RUNNER_TEMP/connection-exe.json"
           cmp "$RUNNER_TEMP/connection-report.json" "$RUNNER_TEMP/connection-exe.json"
           python3 -c 'import json,sys; s=open(sys.argv[1]).read(); r=json.loads(s); assert r["configuration"][0]["portal_values"]==["EU"]; assert r["build_info"][0]["active_entries"]==1; assert "private@example.test" not in s' "$RUNNER_TEMP/connection-report.json"
+          python3 "$app/launcher.py" gaming-report > "$RUNNER_TEMP/gaming-report.json"
+          python3 "$app/launcher.py" direct-game-comparison --help
           python3 "$app/update.py" --help
           test -f "$app/update.py"
           xvfb-run -a python3 "$app/launcher.py" gui-smoke

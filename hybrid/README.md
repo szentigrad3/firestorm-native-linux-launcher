@@ -1,6 +1,6 @@
-# Firestorm Hybrid 2.0.2
+# Firestorm Hybrid 2.0.3
 
-Stable release: 2.0.1 (published). Version 2.0.2 is in development. RC2 direct startup was confirmed by the maintainer on CachyOS. Normal Play starts without a Linux window; first-run setup and launch errors show the compact tabbed settings UI. The prior RC1 behavior is retained as the optional `controlled-launch` mode. Alpha 16 has been confirmed by the maintainer to install, render the official dashboard and run World of Warcraft on CachyOS. AppImage installation and upgrade passed in extract-and-run CI. The final-version source preserves the known-working Proton and WebView configuration; it does not change the official launcher or game runtime. See the [project installation and migration guide](../README.md) for current instructions.
+Stable release: 2.0.2 (published). Version 2.0.3 is in development. RC2 direct startup was confirmed by the maintainer on CachyOS. Normal Play starts without a Linux window; first-run setup and launch errors show the compact tabbed settings UI. The prior RC1 behavior is retained as the optional `controlled-launch` mode. Alpha 16 has been confirmed by the maintainer to install, render the official dashboard and run World of Warcraft on CachyOS. AppImage installation and upgrade passed in extract-and-run CI. The final-version source preserves the known-working Proton and WebView configuration; it does not change the official launcher or game runtime. See the [project installation and migration guide](../README.md) for current instructions.
 
 The remaining sections are chronological development notes. Earlier statements about missing tests or experimental defaults describe their respective historical versions, not current status. Steam client execution, real official launcher self-update and game patching remain unverified.
 
@@ -275,3 +275,7 @@ The report reads only recognized game executable names, active build entries and
 ## Game connection report (2.0.2)
 
 Choose a parent directory, the exact game directory, or the actual WoW executable. Parent searches are bounded and reject ambiguous installations. A retail-style parent `.build.info` may be read; full file paths and account data are not exported. Select an accessible Linux path, not a Windows drive-letter path. Compatibility offers Browse Proton and Refresh list for local Proton directories, including Steam libraries on mounted storage. Local detection does not certify a runner's compatibility. No authentication or network changes are made.
+
+## Experimental direct game comparison (2.0.3)
+
+In Settings → Recovery choose Direct game comparison, select your trusted actual game executable and a local Proton directory, then confirm. The test uses an isolated prefix under game-comparison and the existing managed session lock; Stop active session targets only its owned process group. Saved launcher settings are not changed. The game itself may write to its game directory. The equivalent command is `python3 ~/.local/share/firestorm-hybrid-app/setup_runtime.py start direct-game-comparison /path/to/game.exe --runner /path/to/Proton`. This is not a replacement for official installation and updates.
