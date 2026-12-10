@@ -2,7 +2,7 @@
 
 Unofficial Linux integration for the original Windows [Firestorm launcher](https://firestorm-servers.com). Version 2 uses the genuine launcher inside a managed UMU/GE-Proton environment rather than recreating its account, expansion and update interfaces.
 
-**Status: 2.0.2 is published and stable; 2.0.3 is in development.** Alpha 16 has been confirmed working by the maintainer on CachyOS, including World of Warcraft gameplay. The known-working build is preserved on [fallback-v2-alpha16](https://github.com/szentigrad3/firestorm-native-linux-launcher/tree/fallback-v2-alpha16). The simplified RC2 startup and installer were also confirmed on CachyOS; the exact tested source is retained on [fallback-v2-rc2](https://github.com/szentigrad3/firestorm-native-linux-launcher/tree/fallback-v2-rc2). Legacy 1.0.1 releases remain available and unchanged.
+**Status: [2.0.3 is published and stable](https://github.com/szentigrad3/firestorm-native-linux-launcher/releases/tag/v2.0.3).** Steam Deck community testing has confirmed normal Steam-shortcut launch through Midnight character selection. Alpha 16 has been confirmed working by the maintainer on CachyOS, including World of Warcraft gameplay. The known-working build is preserved on [fallback-v2-alpha16](https://github.com/szentigrad3/firestorm-native-linux-launcher/tree/fallback-v2-alpha16). The simplified RC2 startup and installer were also confirmed on CachyOS; the exact tested source is retained on [fallback-v2-rc2](https://github.com/szentigrad3/firestorm-native-linux-launcher/tree/fallback-v2-rc2). Legacy 1.0.1 releases remain available and unchanged.
 
 ## Installation
 
@@ -10,7 +10,7 @@ Development builds are available from [GitHub Actions](https://github.com/szenti
 
 Three packaging formats share the same installer and managed data:
 
-- Single-file Python archive: run `python3 firestorm-linux-2.0.2.pyz`.
+- Single-file Python archive: run `python3 firestorm-linux-2.0.3.pyz`.
 - Standard tar.gz: extract it and run `sh install.sh`.
 - x86-64 AppImage: make executable and run it, or set `APPIMAGE_EXTRACT_AND_RUN=1` to avoid FUSE.
 
@@ -31,6 +31,18 @@ Open **Firestorm (Play)**. On a new installation, the settings window offers set
 
 On subsequent runs, **Firestorm (Play)** opens the official launcher without creating a Linux settings window. Open **Firestorm Linux Settings** only for compatibility changes or recovery. The optional controlled-launch command retains the visible/minimized session controller when required. Add the stable executable `~/.local/share/firestorm-hybrid-app/firestorm-play` to Steam manually as a non-Steam game, without forcing Steam compatibility.
 
+## Steam Deck — community-confirmed startup (2.0.3)
+
+A Steam Deck user [reported success through Midnight character selection](https://github.com/szentigrad3/firestorm-native-linux-launcher/issues/2#issuecomment-7596855480) on 10 December 2026 UTC after following this sequence:
+
+1. Update the Linux wrapper to 2.0.3 using **Firestorm Linux Updates**, or install the current release.
+2. Close Firestorm. In **Firestorm Linux Settings → Compatibility**, choose **Use recommended**, then **Save settings**. The recommended runner for this release is GE-Proton11-17. If it is not installed, prepare the recommended runtime first.
+3. Exit Steam completely and reopen it.
+4. Open Firestorm from the native non-Steam shortcut. Do not force Steam compatibility on this Linux shortcut.
+5. Press Play in the official Firestorm launcher.
+
+The reporter confirmed that the launcher opened, the game connected and character selection appeared. The exact reason for the recovery is unknown: updating, restoring recommended Proton and restarting Steam occurred together. Gaming Mode versus Desktop Mode and in-world gameplay have not yet been explicitly confirmed. This is a community-reported configuration, not a guarantee for every Steam Deck. If your current setup works, there is no need to change runners or use the experimental direct comparison.
+
 ## Existing installations and migration
 
 Version 2 uses a separate managed prefix at `~/.local/share/firestorm-hybrid/prefix` by default. It does not automatically import credentials, delete or overwrite version 1 prefixes, or move game files. To reuse a game, select **Link existing game** in the native setup UI, then locate the mapped Windows drive in the matching expansion within the official launcher. Keep backups of settings and addons; official repair or patching can modify game files.
@@ -46,9 +58,9 @@ For existing 2.0 alpha and release-candidate users, close Firestorm before upgra
 
 ## Validation and limitations
 
-Automated checks cover package reproducibility, installer/upgrade/rollback behavior, prefix preservation, desktop shortcuts, process recovery, and real graphical controller smoke tests. AppImage installation and upgrade passed in extract-and-run mode. Alpha 16 official dashboard and gameplay, and RC2 installation and direct startup, are maintainer-confirmed on CachyOS. Real Steam-client launching, official launcher self-update, game patching, other distributions and native FUSE mounting are not yet independently verified. The v1 native addon catalogue is not reproduced by the hybrid wrapper; availability of equivalent features depends on the official launcher.
+Automated checks cover package reproducibility, installer/upgrade/rollback behavior, prefix preservation, desktop shortcuts, process recovery, and real graphical controller smoke tests. AppImage installation and upgrade passed in extract-and-run mode. Alpha 16 official dashboard and gameplay, and RC2 installation and direct startup, are maintainer-confirmed on CachyOS. Steam-client shortcut launch through Midnight character selection is community-confirmed on Steam Deck with 2.0.3; Gaming Mode and in-world gameplay await explicit confirmation. Official launcher self-update, game patching and native FUSE mounting remain unverified. Other distribution gameplay has not been independently qualified. The v1 native addon catalogue is not reproduced by the hybrid wrapper; availability of equivalent features depends on the official launcher.
 
-See [release notes](RELEASE_NOTES_2.0.0.md) and [hybrid/README.md](hybrid/README.md) for technical commands and historical development notes.
+See [release notes](RELEASE_NOTES_2.0.3.md) and [hybrid/README.md](hybrid/README.md) for technical commands and historical development notes.
 
 ## Disclaimer
 
@@ -56,12 +68,12 @@ Unofficial community project, not affiliated with or endorsed by Firestorm or Bl
 
 ## Connection report (2.0.1)
 
-The published 2.0.1 release includes a read-only game connection report under Settings → Recovery. It helps investigate portal and build information without modifying the game or testing authentication. The Steam Deck reporter confirmed installation, official launcher, downloads and game startup in 2.0.0, but reported a connection error. This diagnostic is not a fix for BLZ51901016.
+The published 2.0.1 release includes a read-only game connection report under Settings → Recovery. It helps investigate portal and build information without modifying the game or testing authentication. The Steam Deck reporter confirmed installation, official launcher, downloads and game startup in 2.0.0, but reported a connection error. The diagnostic does not itself repair authentication. See the Steam Deck section above for the subsequent 2.0.3 success report.
 
 ## Version 2.0.2
 
-The candidate accepts a game folder, its parent (bounded search) or the executable itself for connection reports. If more than one installation is found, select the intended executable. Custom and mounted storage directories are supported; the volume must be mounted and readable. The Compatibility tab discovers local Steam library Proton installations and offers Browse Proton and Refresh list. The saved runner is not proof of the runner actually active in a game. Close Firestorm before changing compatibility settings. Selecting an alternate runner can change prefix compatibility; the tested recommended GE-Proton remains the default for new setup. The Midnight authentication and realm-list errors remain unresolved.
+Version 2.0.2 accepts a game folder, its parent (bounded search) or the executable itself for connection reports. If more than one installation is found, select the intended executable. Custom and mounted storage directories are supported; the volume must be mounted and readable. The Compatibility tab discovers local Steam library Proton installations and offers Browse Proton and Refresh list. The saved runner is not proof of the runner actually active in a game. Close Firestorm before changing compatibility settings. Selecting an alternate runner can change prefix compatibility; the tested recommended GE-Proton remains the default for new setup. At that release, the Midnight authentication and realm-list errors were still unresolved; see the subsequent 2.0.3 report.
  
-## Upcoming 2.0.3
+## Version 2.0.3
 
-Recovery now accepts renamed executable selections and offers a Gaming Mode presence report. Direct game comparison is an opt-in experiment using a separate prefix for each selected local Proton path. Close the official launcher and any other game session first. The game may modify its own files; only run a trusted client. This does not perform an update or authenticate on your behalf. The official launcher remains the normal Play route. Neither the Gaming Mode black window nor Midnight authentication errors have been confirmed fixed.
+Recovery now accepts renamed executable selections and offers a Gaming Mode presence report. Direct game comparison is an opt-in experiment using a separate prefix for each selected local Proton path. Close the official launcher and any other game session first. The game may modify its own files; only run a trusted client. This does not perform an update or authenticate on your behalf. The official launcher remains the normal Play route. A Steam Deck reporter subsequently reached character selection after updating and restoring the recommended runner. This does not establish a specific code-level authentication or Gaming Mode fix.
