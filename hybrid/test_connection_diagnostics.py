@@ -67,6 +67,32 @@ class ConnectionDiagnosticsTests(unittest.TestCase):
         self.assertTrue(config["read_error"])
         self.assertEqual(config["portal_values"], [])
 
+    def test_nested_custom_install_and_exact_executable(self):
+        (self.root / "Wow.exe").unlink()
+        game = self.root / "SD card" / "Midnight" / "_retail_"
+        game.mkdir(parents=True)
+        exe = game / "Wow.EXE"
+        exe.touch()
+        (game / "WTF").mkdir()
+        (game / "WTF/Config.wtf").write_text('SET portal="EU"\n')
+        (game.parent / ".build.info").write_text("Active!DEC:1|Version!STRING:0\n1|12.0.7.12345\n")
+        for selection in (self.root, exe, game):
+            report = inspect_game(selection)
+            self.assertEqual(report["configuration"][0]["portal_values"], ["EU"])
+            self.assertEqual(report["build_info"][0]["active_entries"], 1)
+            self.assertEqual(report["build_info_location"], "parent_directory")
+            self.assertNotIn(str(self.root), json.dumps(report))
+
+    def test_ambiguous_parent_requires_exact_selection(self):
+        (self.root / "Wow.exe").unlink()
+        for name in ("first", "second"):
+            game = self.root / name
+            game.mkdir()
+            (game / "Wow.exe").touch()
+        with self.assertRaisesRegex(ValueError, "Multiple games"):
+            inspect_game(self.root)
+        self.assertEqual(inspect_game(self.root / "first/Wow.exe")["executables"], ["wow.exe"])
+
     def test_portal_domain_boundary(self):
         for value in ("firestorm-servers.com.evil.test", "evilfirestorm-servers.com", "192.0.2.1"):
             self.assertIn("redacted", portal_value(value))

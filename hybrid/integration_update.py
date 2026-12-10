@@ -28,7 +28,9 @@ def main():
             original = (source / "launcher.py").read_bytes()
             if previous:
                 old = current.read_bytes()
-                assert b'VERSION = "2.0.0"' in old and VERSION == "2.0.1"
+                expected_previous = os.environ["FIRESTORM_PREVIOUS_VERSION"]
+                assert ('VERSION = "' + expected_previous + '"').encode() in old
+                assert old == (installer_source / "launcher.py").read_bytes()
             else:
                 old = original.replace(('VERSION = "' + VERSION + '"').encode(),
                                        b'VERSION = "2.0.0-alpha.1"', 1)
@@ -46,7 +48,17 @@ def main():
             checksum = (expected + "  " + archive.name + "\n").encode()
             spec = importlib.util.spec_from_file_location("installed_update", app / "update.py")
             updater = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(updater)
+            # Import the installed previous launcher as well as its updater.
+            # Otherwise Python would reuse the candidate launcher from sys.modules.
+            old_spec = importlib.util.spec_from_file_location("launcher", current)
+            old_launcher = importlib.util.module_from_spec(old_spec)
+            with patch.dict(sys.modules, {"launcher": old_launcher}):
+                old_spec.loader.exec_module(old_launcher)
+                spec.loader.exec_module(updater)
+            if previous:
+                assert old_launcher.VERSION == expected_previous
+                assert updater.VERSION == expected_previous
+            manager = old_launcher.Manager()
             release = {"version": "v" + VERSION, "asset": archive.name}
             def fetch_valid(url, limit):
                 return checksum if url.endswith(".sha256") else payload

@@ -2,7 +2,7 @@
 
 Unofficial Linux integration for the original Windows [Firestorm launcher](https://firestorm-servers.com). Version 2 uses the genuine launcher inside a managed UMU/GE-Proton environment rather than recreating its account, expansion and update interfaces.
 
-**Status: 2.0.0 is published and stable; 2.0.1 is in development.** Alpha 16 has been confirmed working by the maintainer on CachyOS, including World of Warcraft gameplay. The known-working build is preserved on [fallback-v2-alpha16](https://github.com/szentigrad3/firestorm-native-linux-launcher/tree/fallback-v2-alpha16). The simplified RC2 startup and installer were also confirmed on CachyOS; the exact tested source is retained on [fallback-v2-rc2](https://github.com/szentigrad3/firestorm-native-linux-launcher/tree/fallback-v2-rc2). Legacy 1.0.1 releases remain available and unchanged.
+**Status: 2.0.1 is published and stable; 2.0.2 is in development.** Alpha 16 has been confirmed working by the maintainer on CachyOS, including World of Warcraft gameplay. The known-working build is preserved on [fallback-v2-alpha16](https://github.com/szentigrad3/firestorm-native-linux-launcher/tree/fallback-v2-alpha16). The simplified RC2 startup and installer were also confirmed on CachyOS; the exact tested source is retained on [fallback-v2-rc2](https://github.com/szentigrad3/firestorm-native-linux-launcher/tree/fallback-v2-rc2). Legacy 1.0.1 releases remain available and unchanged.
 
 ## Installation
 
@@ -10,7 +10,7 @@ Development builds are available from [GitHub Actions](https://github.com/szenti
 
 Three packaging formats share the same installer and managed data:
 
-- Single-file Python archive: run `python3 firestorm-linux-2.0.0.pyz`.
+- Single-file Python archive: run `python3 firestorm-linux-2.0.1.pyz`.
 - Standard tar.gz: extract it and run `sh install.sh`.
 - x86-64 AppImage: make executable and run it, or set `APPIMAGE_EXTRACT_AND_RUN=1` to avoid FUSE.
 
@@ -54,6 +54,10 @@ See [release notes](RELEASE_NOTES_2.0.0.md) and [hybrid/README.md](hybrid/README
 
 Unofficial community project, not affiliated with or endorsed by Firestorm or Blizzard Entertainment. No game files or proprietary artwork distributed. Wine is not a security sandbox. Use at your own risk.
 
-## Upcoming 2.0.1
+## Connection report (2.0.1)
 
-The development branch adds a read-only game connection report under Settings → Recovery. It helps investigate portal and build information without modifying the game or testing authentication. The Steam Deck reporter confirmed installation, official launcher, downloads and game startup in 2.0.0, but reported a connection error. This diagnostic is not a fix for BLZ51901016.
+The published 2.0.1 release includes a read-only game connection report under Settings → Recovery. It helps investigate portal and build information without modifying the game or testing authentication. The Steam Deck reporter confirmed installation, official launcher, downloads and game startup in 2.0.0, but reported a connection error. This diagnostic is not a fix for BLZ51901016.
+
+## Upcoming 2.0.2
+
+The candidate accepts a game folder, its parent (bounded search) or the executable itself for connection reports. If more than one installation is found, select the intended executable. Custom and mounted storage directories are supported; the volume must be mounted and readable. The Compatibility tab discovers local Steam library Proton installations and offers Browse Proton and Refresh list. The saved runner is not proof of the runner actually active in a game. Close Firestorm before changing compatibility settings. Selecting an alternate runner can change prefix compatibility; the tested recommended GE-Proton remains the default for new setup. The Midnight authentication and realm-list errors remain unresolved.

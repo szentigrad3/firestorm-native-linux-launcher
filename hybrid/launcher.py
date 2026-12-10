@@ -25,7 +25,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = "2.0.1"
+VERSION = "2.0.2"
 RECOMMENDED_GE = "GE-Proton11-17"
 GE_ARCHIVE_ROOT = RECOMMENDED_GE + "-x86_64"
 GE_ARCHIVE_URL = "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-17/GE-Proton11-17-x86_64.tar.gz"
@@ -58,7 +58,7 @@ def check_pe(path):
 GAME_EXES = {"wow.exe", "wow-64.exe", "wowretail.exe", "wowclassic.exe", "wowclassic-64.exe"}
 
 DIAGNOSTIC_MAX_BYTES = 1024 * 1024
-DIAGNOSTIC_PORTAL = re.compile(r'^\s*SET\s+portal\s+"([^"]*)"\s*$', re.I)
+DIAGNOSTIC_PORTAL = re.compile(r'^\s*SET\s+portal(?:\s*=\s*|\s+)"([^"]*)"\s*$', re.I)
 DIAGNOSTIC_REGION = re.compile(r"US|EU|KR|TW|CN|RU|SEA|PTR", re.I)
 DIAGNOSTIC_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*firestorm-servers\.com", re.I)
 DIAGNOSTIC_VERSION = re.compile(r"[0-9]{1,5}(?:\.[0-9]{1,8}){2,4}")
@@ -110,26 +110,82 @@ def inspect_build(path):
         result["read_error"] = True
     return result
 
-def inspect_game(directory):
-    root = Path(directory).expanduser()
+def resolve_game_selection(selection):
+    """Resolve only the user-selected directory (bounded) or exact executable."""
+    root = Path(selection).expanduser()
+    if root.is_file():
+        if root.name.casefold() not in GAME_EXES:
+            raise ValueError("Select a recognised WoW executable (for example Wow.exe).")
+        return root.parent, root.parent
     if not root.is_dir():
-        raise ValueError("Select an existing game directory.")
+        raise ValueError("Select a readable Linux game folder or WoW executable; Windows drive letters are not Linux paths.")
+    if game_folder(root):
+        return root, root
+    found = []
+    visited = 0
+    truncated = False
+    pending = [(root, 0)]
+    skip = {"data", "cache", "interface", "wtf", "logs", "screenshots", ".git", "compatdata", "shadercache"}
+    while pending:
+        directory, depth = pending.pop(0)
+        visited += 1
+        if visited > 500:
+            truncated = True
+            break
+        try:
+            if game_folder(directory):
+                found.append(directory)
+                if len(found) > 1:
+                    raise ValueError("Multiple games found. Select the exact expansion folder or WoW executable.")
+                continue
+            if depth >= 4:
+                continue
+            with os.scandir(directory) as entries:
+                for n, entry in enumerate(entries):
+                    if n >= 2000:
+                        truncated = True
+                        break
+                    if entry.name.casefold() not in skip and not entry.name.startswith(".") and entry.is_dir(follow_symlinks=False):
+                        if len(pending) >= 500:
+                            truncated = True
+                            break
+                        pending.append((Path(entry.path), depth + 1))
+        except OSError:
+            continue
+    if truncated:
+        raise ValueError("Search limit reached. Select a closer game folder or the exact WoW executable.")
+    if not found:
+        raise ValueError("No WoW executable found within four folder levels. Select Wow.exe directly; custom and removable storage paths are supported.")
+    return found[0], root
+
+def inspect_game(directory):
+    root, selected = resolve_game_selection(directory)
     entries = list(root.iterdir())
     exes = sorted({p.name.lower() for p in entries if p.name.lower() in GAME_EXES and p.is_file()})
     if not exes:
-        raise ValueError("Select the directory containing the WoW executable, not its parent.")
+        raise ValueError("No readable WoW executable found.")
     builds = [p for p in entries if p.name.lower() == ".build.info"]
+    build_location = "game_directory"
+    # Retail-style layouts often place .build.info one level above the executable.
+    # Only inspect a parent explicitly selected by the user or a known product folder.
+    if not builds and (root.parent == selected or root.name.casefold() in {"_retail_", "_classic_", "_classic_era_", "_ptr_", "_beta_"}):
+        try:
+            builds = [p for p in root.parent.iterdir() if p.name.lower() == ".build.info"]
+            if builds:
+                build_location = "parent_directory"
+        except OSError:
+            pass
     wtf = [p for p in entries if p.name.lower() == "wtf" and p.is_dir() and not p.is_symlink()]
     configs = []
     for folder in sorted(wtf, key=lambda p: p.name):
         for path in sorted(folder.iterdir(), key=lambda p: p.name.lower()):
             if path.is_file() and re.fullmatch(r"(?:config|firestorm|fs[0-9]{1,8})\.wtf", path.name, re.I):
                 configs.append(inspect_config(path))
-    return {"schema": 1, "executables": exes,
+    return {"schema": 2, "executables": exes,
             "build_info": [inspect_build(p) for p in sorted(builds, key=lambda p: p.name)] or [{"present": False}],
+            "build_info_location": build_location if builds else "not_found",
             "configuration": configs,
             "note": "Read-only inspection; no server connectivity or authentication test performed."}
-
 
 def game_folder(path):
     path = Path(path).expanduser().resolve()
@@ -429,19 +485,55 @@ class Manager:
         return target
 
     def installed_runners(self):
-        xdg = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-        roots = [self.root / "runners", xdg / "Steam/compatibilitytools.d", xdg / "umu/compatibilitytools",Path.home() / ".local/share/Steam/compatibilitytools.d",
-                 Path.home() / ".steam/root/compatibilitytools.d",
-                 Path.home() / ".local/share/umu/compatibilitytools",
-                 Path.home() / ".local/share/lutris/runners/proton",
+        home = Path.home()
+        xdg = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share")
+        steam = [xdg / "Steam", home / ".local/share/Steam", home / ".steam/root",
+                 home / ".steam/steam", home / ".var/app/com.valvesoftware.Steam/.local/share/Steam"]
+        roots = [self.root / "runners", xdg / "umu/compatibilitytools",
+                 home / ".local/share/umu/compatibilitytools",
+                 xdg / "lutris/runners/proton", home / ".local/share/lutris/runners/proton",
                  Path("/usr/share/steam/compatibilitytools.d")]
+        libraries = set(steam)
+        for base in steam:
+            roots.append(base / "compatibilitytools.d")
+            try:
+                # Read only the Steam library path records; never inspect account data.
+                with (base / "steamapps/libraryfolders.vdf").open("rb") as handle:
+                    raw = handle.read(1024 * 1024 + 1)
+                if len(raw) > 1024 * 1024:
+                    continue
+                for match in re.finditer(r'(?im)^\s*"path"\s+"([^"\r\n]+)"\s*$', raw.decode("utf-8", errors="replace")):
+                    path = Path(match.group(1).replace("\\\\", "\\"))
+                    if path.is_absolute():
+                        libraries.add(path)
+                    if len(libraries) >= 128:
+                        break
+            except OSError:
+                pass
+        roots.extend(base / "steamapps/common" for base in libraries)
         found = set()
         for root in roots:
-            if root.is_dir():
-                for candidate in root.iterdir():
-                    if (candidate / "proton").is_file():
-                        found.add(str(candidate.resolve()))
-        return sorted(found)
+            try:
+                with os.scandir(root) as entries:
+                    for n, candidate in enumerate(entries):
+                        if n >= 2000:
+                            break
+                        path = Path(candidate.path)
+                        if (path / "proton").is_file():
+                            found.add(str(path.resolve()))
+            except OSError:
+                continue
+        return sorted(found, key=lambda path: (Path(path).name.casefold(), path))
+
+    def selected_runner_info(self):
+        choice = self.settings["proton"].strip()
+        if not choice or choice == "GE-Proton":
+            return {"selection": choice or "UMU default", "mode": "automatic", "resolved": False}
+        path = Path(choice).expanduser()
+        if path.is_absolute():
+            return {"selection": path.name, "mode": "explicit_path",
+                    "resolved": (path / "proton").is_file()}
+        return {"selection": choice, "mode": "named_umu_runner", "resolved": False}
 
     def webview_inventory(self):
         drive = self.prefix / "drive_c"
@@ -871,7 +963,7 @@ class Manager:
                 "session": os.environ.get("XDG_SESSION_TYPE", "unknown"),
                 "webview": self.settings["webview"], "installed_proton": self.installed_runners(),
                 "webview_versions": self.webview_inventory(), "recommended_proton": RECOMMENDED_GE,
-                "recommended_installed": bool(self.recommended_runner()),
+                "recommended_installed": bool(self.recommended_runner()), "selected_runner": self.selected_runner_info(),
                 "winetricks": shutil.which("winetricks"),
                 "gamemode": shutil.which("gamemoderun"), "gamemode_profile": self.settings["gamemode"],
                 "architecture": platform.machine(), "kernel": platform.release(),
@@ -931,7 +1023,8 @@ def gui(manager, smoke=False, quick=False, initial_message="", first_run=False):
     settings.pack(fill="x", pady=12)
     ttk.Label(settings, text="Proton version or path").pack(side="left")
     proton = tk.StringVar(value=manager.settings["proton"])
-    ttk.Combobox(settings, textvariable=proton, values=["GE-Proton", "", *manager.installed_runners()]).pack(side="left", fill="x", expand=True, padx=8)
+    runner_box = ttk.Combobox(settings, textvariable=proton, values=["GE-Proton", "", *manager.installed_runners()], width=24)
+    runner_box.pack(side="left", fill="x", expand=True, padx=8)
     def choose_recommended():
         path = manager.recommended_runner()
         if path:
@@ -941,6 +1034,20 @@ def gui(manager, smoke=False, quick=False, initial_message="", first_run=False):
     ttk.Button(settings, text="Use recommended", command=choose_recommended).pack(side="left")
     recommended = ttk.Label(settings_page, text="Compatibility candidate: " + RECOMMENDED_GE + " (upstream WebView2 fix)")
     recommended.pack(anchor="w")
+    runner_actions = ttk.Frame(settings_page)
+    runner_actions.pack(fill="x", pady=4)
+    def browse_runner():
+        path = filedialog.askdirectory(title="Select a Proton installation folder containing proton")
+        if path:
+            if not (Path(path) / "proton").is_file():
+                messagebox.showerror("Proton folder", "Choose the folder containing the proton executable, not the game or Wine prefix.")
+                return
+            proton.set(path)
+    ttk.Button(runner_actions, text="Browse Proton", command=browse_runner).pack(side="left")
+    ttk.Button(runner_actions, text="Refresh list", command=lambda: runner_box.configure(values=["GE-Proton", "", *manager.installed_runners()])).pack(side="left", padx=4)
+    ttk.Label(settings_page, text="Choose a runner, then Save settings. Close the game first. Steam Proton selection does not control the native Firestorm shortcut.", wraplength=600, style="Muted.TLabel").pack(anchor="w")
+    runner_status = tk.StringVar()
+    ttk.Label(settings_page, textvariable=runner_status, wraplength=600).pack(anchor="w", pady=4)
     profiles = ttk.Frame(settings_page)
     profiles.pack(fill="x")
     ttk.Label(profiles, text="WebView compatibility").pack(side="left")
@@ -973,6 +1080,9 @@ def gui(manager, smoke=False, quick=False, initial_message="", first_run=False):
     buttons = []
     def refresh():
         info = manager.status()
+        selected = info["selected_runner"]
+        runner_status.set("Saved runner: " + selected["selection"] + " • " +
+                          ("local Proton found" if selected["resolved"] else "resolved by UMU at launch" if selected["mode"] != "explicit_path" else "local Proton missing"))
         status.set(("Official launcher installed" if info["launcher"] else "First-time setup required") +
                    "   |   UMU " + ("available" if info["umu"] else "missing") +
                    "   |   WebView2 " + (", ".join(info["webview_versions"]) or "not detected") +
@@ -1132,13 +1242,20 @@ def gui(manager, smoke=False, quick=False, initial_message="", first_run=False):
     diagnostic.pack(anchor="w", pady=8)
     buttons.append(diagnostic)
     def inspect_connection():
-        directory = filedialog.askdirectory(title="Select the folder containing WoW.exe")
+        choice = messagebox.askyesnocancel("Game connection report", "Choose a game folder?\nYes: folder (including custom or nested installations)\nNo: select WoW.exe directly")
+        if choice is None:
+            return
+        directory = (filedialog.askdirectory(title="Select the game folder or its parent") if choice else
+                     filedialog.askopenfilename(title="Select WoW executable", filetypes=[("Windows executable", "*.exe *.EXE"), ("All files", "*")]))
         if not directory:
             return
         try:
             report = json.dumps(inspect_game(directory), indent=2)
-        except (OSError, ValueError):
-            messagebox.showerror("Game connection report", "Select the readable folder containing the game executable.")
+        except ValueError as exc:
+            messagebox.showerror("Game connection report", str(exc))
+            return
+        except OSError:
+            messagebox.showerror("Game connection report", "Unable to read selected storage. Check that it is mounted and accessible.")
             return
         # Keep this report separate from general activity logs, which can contain paths.
         dialog = tk.Toplevel(root)
@@ -1259,7 +1376,7 @@ def main():
     commands.add_parser("acquire-proton")
     commands.add_parser("export-diagnostics")
     connection = commands.add_parser("connection-report", help="Read-only game portal and build information; no network requests.")
-    connection.add_argument("game_directory")
+    connection.add_argument("game_directory", help="Game folder, parent folder, or exact WoW executable")
     commands.add_parser("status")
     commands.add_parser("doctor")
     update = commands.add_parser("check-updates")
@@ -1290,8 +1407,10 @@ def main():
         if args.command == "connection-report":
             try:
                 print(json.dumps(inspect_game(args.game_directory), indent=2))
-            except (OSError, ValueError):
-                parser.exit(1, "Cannot inspect directory. Select the readable folder containing the game executable.\n")
+            except ValueError as exc:
+                parser.exit(1, str(exc) + "\n")
+            except OSError:
+                parser.exit(1, "Cannot read selected game storage. Check mount and permissions.\n")
             return 0
         manager = Manager()
         if args.proton is not None:
