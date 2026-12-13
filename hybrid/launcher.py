@@ -25,7 +25,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = "2.0.3"
+VERSION = "2.0.4"
 RECOMMENDED_GE = "GE-Proton11-17"
 GE_ARCHIVE_ROOT = RECOMMENDED_GE + "-x86_64"
 GE_ARCHIVE_URL = "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-17/GE-Proton11-17-x86_64.tar.gz"
@@ -35,6 +35,7 @@ DOWNLOAD_PAGE = "https://firestorm-servers.com/en/welcome/play"
 INSTALLER_URL = "https://app-cdn.firestorm-servers.com/launcher-tauri/Firestorm%20Launcher%20Setup.exe"
 WEBVIEW_INSTALLER_URL = "https://go.microsoft.com/fwlink/?linkid=2124701"
 LAUNCHER_NAMES = {"firestormlauncher.exe", "firestorm launcher.exe", "firestorm-launcher.exe"}
+PLAY_PROFILES = ("normal", "safe", "x11")
 COMPONENTS = {"webview2", "vcrun2022", "corefonts", "d3dcompiler_47"}
 RELEASE_API = "https://api.github.com/repos/szentigrad3/firestorm-native-linux-launcher/releases?per_page=50"
 RELEASE_PAGE = "https://github.com/szentigrad3/firestorm-native-linux-launcher/releases"
@@ -354,7 +355,7 @@ class Manager:
         self.config = self.root / "settings.json"
         self.logdir = self.root / "logs"
         self.logdir.mkdir(mode=0o700, exist_ok=True)
-        self.settings = {"proton": "GE-Proton", "launcher": "", "webview": "software", "gamemode": "off", "mangohud": "off", "gamescope": "off", "resolution": "1920x1080"}
+        self.settings = {"proton": "GE-Proton", "launcher": "", "webview": "software", "gamemode": "off", "mangohud": "off", "gamescope": "off", "resolution": "1920x1080", "play_profile": "normal"}
         if self.config.exists():
             loaded = json.loads(self.config.read_text())
             if not isinstance(loaded, dict):
@@ -923,6 +924,11 @@ class Manager:
         self.launch(emit)
 
     def launch(self, emit=print):
+        profile = self.settings["play_profile"]
+        if profile not in PLAY_PROFILES:
+            raise ValueError("Unknown saved Play profile. Choose Normal or Safe in Compatibility.")
+        if profile != "normal":
+            return self.launch_safe(emit, profile="software" if profile == "safe" else "x11")
         with self.locked():
             exe = self.launcher()
             if exe is None:
@@ -979,6 +985,54 @@ class Manager:
             finally:
                 self.settings = previous
 
+    def play_profile_report(self):
+        # Report the effective choices, not the entire environment or raw logs.
+        # No runtime launch, prefix mutation or network access.
+        def describe(settings, performance):
+            webview = settings["webview"]
+            return {"webview": webview,
+                    "software_webview": webview in ("software", "opengl", "x11"),
+                    "forced_wined3d": webview == "opengl",
+                    "x11_recovery": webview == "x11",
+                    "game_mode_wrapper": performance and settings["gamemode"] == "on",
+                    "mangohud_wrapper": performance and settings["mangohud"] == "on",
+                    "nested_gamescope": performance and settings["gamescope"] == "on",
+                    "inherited_mangohud_removed": not (performance and settings["mangohud"] == "on")}
+        baseline = self.settings.copy()
+        safe = dict(baseline, webview="software", gamemode="off", mangohud="off", gamescope="off")
+        x11 = dict(safe, webview="x11")
+        profiles = {"normal": describe(baseline, True), "safe": describe(safe, False),
+                    "x11": describe(x11, False)}
+        runner = self.selected_runner_info()
+        return {"saved_play_profile": baseline["play_profile"],
+                "profiles": profiles, "runner_mode": runner["mode"],
+                "local_runner_found": runner["resolved"],
+                "same_runner_and_prefix": True, "x11_available": bool(os.environ.get("DISPLAY")),
+                "note": "Configuration comparison only; effective Proton/game behavior is not measured. OpenGL recovery is excluded from saved Play profiles."}
+
+    def graphics_report(self):
+        # Optional bounded local probe. Export only a return status, never raw
+        # vulkaninfo stdout (which can contain host-specific information).
+        executable = shutil.which("vulkaninfo")
+        report = {"gpus": gpu_inventory(), "vulkan_probe": "not_installed",
+                  "render_node_available": False}
+        try:
+            report["render_node_available"] = any(os.access(p, os.R_OK | os.W_OK)
+                for p in Path("/dev/dri").glob("renderD*"))
+        except OSError:
+            pass
+        if executable:
+            try:
+                result = subprocess.run([executable, "--summary"], stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL, timeout=8, check=False)
+                report["vulkan_probe"] = "passed" if result.returncode == 0 else "failed"
+            except subprocess.TimeoutExpired:
+                report["vulkan_probe"] = "timeout"
+            except OSError:
+                report["vulkan_probe"] = "unavailable"
+        report["note"] = "Host Vulkan summary probe only; not proof of Vulkan inside Proton or game rendering."
+        return report
+
     def export_diagnostics(self):
         # Deliberately exclude logs, account data, environment, paths, and game names.
         info = self.doctor()
@@ -993,6 +1047,7 @@ class Manager:
                   "profiles": {k: self.settings[k] for k in ("gamemode", "mangohud", "gamescope")},
                   "selected_runner_name": Path(self.settings["proton"]).name if self.settings["proton"] else "UMU default",
                   "gaming_environment": gaming_environment_report(),
+                  "play_profile_comparison": self.play_profile_report(),
                   "x11_available": bool(os.environ.get("DISPLAY")),
                   "wayland_available": bool(os.environ.get("WAYLAND_DISPLAY")),
                   "inherited_wayland_override": any(os.environ.get(k) for k in ("PROTON_USE_WAYLAND", "PROTON_ENABLE_WAYLAND")),
@@ -1034,6 +1089,7 @@ class Manager:
                 "umu": shutil.which("umu-run"), "proton": self.settings["proton"] or "UMU default",
                 "launcher": str(self.launcher() or ""), "logs": str(self.logdir),
                 "session": os.environ.get("XDG_SESSION_TYPE", "unknown"),
+                "play_profile": self.settings["play_profile"],
                 "webview": self.settings["webview"], "installed_proton": self.installed_runners(),
                 "webview_versions": self.webview_inventory(), "recommended_proton": RECOMMENDED_GE,
                 "recommended_installed": bool(self.recommended_runner()), "selected_runner": self.selected_runner_info(),
@@ -1136,6 +1192,13 @@ def gui(manager, smoke=False, quick=False, initial_message="", first_run=False):
     ttk.Checkbutton(performance, text="MangoHud", variable=mango).pack(side="left")
     ttk.Checkbutton(performance, text="Gamescope (whole session)", variable=scope).pack(side="left", padx=8)
     ttk.Combobox(performance, textvariable=resolution, values=["1920x1080", "2560x1440", "3840x2160"], width=12).pack(side="left")
+    play_row = ttk.Frame(settings_page)
+    play_row.pack(fill="x", pady=4)
+    ttk.Label(play_row, text="Normal Play mode").pack(side="left")
+    play_profile = tk.StringVar(value=manager.settings["play_profile"])
+    ttk.Combobox(play_row, textvariable=play_profile, values=PLAY_PROFILES,
+                 state="readonly", width=12).pack(side="left", padx=8)
+    ttk.Label(settings_page, text="Safe: software WebView2, no optional wrappers. X11: same, with XWayland. Both use your selected Proton and existing prefix.", wraplength=600, style="Muted.TLabel").pack(anchor="w")
     actions = ttk.Frame(launch_page)
     actions.pack(fill="x")
     logpanel = ttk.Frame(activity_page)
@@ -1159,7 +1222,7 @@ def gui(manager, smoke=False, quick=False, initial_message="", first_run=False):
         status.set(("Official launcher installed" if info["launcher"] else "First-time setup required") +
                    "   |   UMU " + ("available" if info["umu"] else "missing") +
                    "   |   WebView2 " + (", ".join(info["webview_versions"]) or "not detected") +
-                   "\n" + str(info["free_gib"]) + " GiB free  •  " + Path(info["proton"]).name)
+                   "\n" + str(info["free_gib"]) + " GiB free  •  " + Path(info["proton"]).name + "  •  Play: " + info["play_profile"])
     def append(message):
         output.configure(state="normal")
         output.insert("end", message + "\n")
@@ -1176,8 +1239,11 @@ def gui(manager, smoke=False, quick=False, initial_message="", first_run=False):
             manager.settings["mangohud"] = "on" if mango.get() else "off"
             manager.settings["gamescope"] = "on" if scope.get() else "off"
             manager.settings["resolution"] = resolution.get().strip()
+            manager.settings["play_profile"] = play_profile.get()
             try:
                 manager.resolution()
+                if manager.settings["play_profile"] not in PLAY_PROFILES:
+                    raise ValueError("Choose a valid Play mode.")
                 manager.save()
             except (OSError, ValueError) as exc:
                 messagebox.showerror("Settings error", str(exc))
@@ -1238,6 +1304,7 @@ def gui(manager, smoke=False, quick=False, initial_message="", first_run=False):
                         button.configure(state="normal")
                     proton.set(manager.settings["proton"])
                     webview.set(manager.settings["webview"])
+                    play_profile.set(manager.settings["play_profile"])
                     refresh()
         except queue.Empty:
             pass
@@ -1396,6 +1463,18 @@ def gui(manager, smoke=False, quick=False, initial_message="", first_run=False):
     comparison_button = ttk.Button(recovery_page, text="Direct game comparison", command=direct_comparison_dialog)
     comparison_button.pack(anchor="w", pady=2)
     buttons.append(comparison_button)
+    def profile_report():
+        report = json.dumps(manager.play_profile_report(), indent=2)
+        root.clipboard_clear()
+        root.clipboard_append(report)
+        messagebox.showinfo("Play profile report", "Copied saved Normal/Safe/X11 profile comparison. Save settings before generating this report.")
+    ttk.Button(recovery_page, text="Copy Play profile report", command=profile_report).pack(anchor="w", pady=2)
+    def graphics_check(emit):
+        report = manager.graphics_report()
+        emit(json.dumps(report, indent=2))
+    graphics_button = ttk.Button(recovery_page, text="Check host graphics", command=lambda: start(graphics_check, save_preferences=False))
+    graphics_button.pack(anchor="w", pady=2)
+    buttons.append(graphics_button)
     updates = ttk.Frame(launch_page)
     updates.pack(fill="x", pady=4)
     def steam_setup():
@@ -1483,6 +1562,7 @@ def main():
     parser.add_argument("--mangohud", choices=["on", "off"])
     parser.add_argument("--gamescope", choices=["on", "off"])
     parser.add_argument("--resolution")
+    parser.add_argument("--play-profile", choices=PLAY_PROFILES, help="Persist a Normal, Safe or X11 Play mode.")
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("gui")
     commands.add_parser("quick-launch", help="Open the installed official launcher without a Linux window.")
@@ -1503,6 +1583,8 @@ def main():
     comparison.add_argument("--runner", required=True, help="Absolute local Proton directory")
     commands.add_parser("status")
     commands.add_parser("doctor")
+    commands.add_parser("play-profile-report", help="Compare saved Normal/Safe/X11 configuration without running a game.")
+    commands.add_parser("graphics-report", help="Optional bounded host Vulkan probe; no raw output.")
     update = commands.add_parser("check-updates")
     update.add_argument("--preview", action="store_true")
     install = commands.add_parser("install")
@@ -1543,6 +1625,9 @@ def main():
             Manager().direct_game_comparison(args.executable, args.runner)
             return 0
         manager = Manager()
+        if args.play_profile is not None:
+            manager.settings["play_profile"] = args.play_profile
+            manager.save()
         if args.proton is not None:
             manager.settings["proton"] = args.proton
             manager.save()
@@ -1577,6 +1662,10 @@ def main():
             print(manager.export_diagnostics())
         elif args.command == "doctor":
             print(json.dumps(manager.doctor(), indent=2))
+        elif args.command == "play-profile-report":
+            print(json.dumps(manager.play_profile_report(), indent=2))
+        elif args.command == "graphics-report":
+            print(json.dumps(manager.graphics_report(), indent=2))
         elif args.command == "scan-games":
             print(json.dumps(manager.discover_games(args.roots or None), indent=2))
         elif args.command == "link-game":

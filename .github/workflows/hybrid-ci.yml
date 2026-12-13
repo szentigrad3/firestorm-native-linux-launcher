@@ -46,18 +46,18 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb xauth desktop-file-utils
       - name: Test complete installed update pipeline with local release fixture
         run: python3 hybrid/integration_update.py
-      - name: Check out exact published 2.0.2 source
-        if: startsWith(github.head_ref, 'v2.0.3-') || startsWith(github.ref, 'refs/heads/v2.0.3-')
+      - name: Check out exact published 2.0.3 source
+        if: startsWith(github.head_ref, 'v2.0.4-') || startsWith(github.ref, 'refs/heads/v2.0.4-')
         uses: actions/checkout@v4
         with:
-          ref: 840442a2a031b8f825137b69b027ed65d14e5f69
+          ref: fe4eb883f3adedee005c13b369c97b91c537f665
           path: previous-release
           persist-credentials: false
-      - name: Verify stable 2.0.2 to 2.0.3 update and rollback
-        if: startsWith(github.head_ref, 'v2.0.3-') || startsWith(github.ref, 'refs/heads/v2.0.3-')
+      - name: Verify stable 2.0.3 to 2.0.4 update and rollback
+        if: startsWith(github.head_ref, 'v2.0.4-') || startsWith(github.ref, 'refs/heads/v2.0.4-')
         env:
           FIRESTORM_PREVIOUS_SOURCE: ${{ github.workspace }}/previous-release/hybrid
-          FIRESTORM_PREVIOUS_VERSION: "2.0.2"
+          FIRESTORM_PREVIOUS_VERSION: "2.0.3"
         run: python3 hybrid/integration_update.py
       - name: Test desktop install, rollback and real Tk display
         run: |

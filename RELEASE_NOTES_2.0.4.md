@@ -1,0 +1,3 @@
+# Firestorm Linux 2.0.4 — recovery candidate
+
+Adds opt-in saved Normal, Safe and X11 Play modes. Safe uses the same temporary recovery configuration as the existing Safe launch button (software WebView2 and no optional performance wrappers). X11 additionally requires an available X display. Both keep the selected Proton and existing prefix. Normal remains the default for new and existing installations. OpenGL remains temporary recovery only. Adds privacy-filtered profile comparison and an optional bounded host Vulkan summary probe. No automatic runner change or confirmed rendering fix. Existing Steam Deck and CachyOS working configurations are preserved by default. See issue #3 for reporter-specific Proton Experimental + Safe launch success.
