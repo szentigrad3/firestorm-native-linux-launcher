@@ -16,6 +16,7 @@ import re
 import shutil
 import shlex
 import signal
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -40,6 +41,19 @@ COMPONENTS = {"webview2", "vcrun2022", "corefonts", "d3dcompiler_47"}
 RELEASE_API = "https://api.github.com/repos/szentigrad3/firestorm-native-linux-launcher/releases?per_page=50"
 RELEASE_PAGE = "https://github.com/szentigrad3/firestorm-native-linux-launcher/releases"
 MAX_INSTALLER = 512 * 1024 * 1024
+
+class SessionBusy(RuntimeError):
+    pass
+
+class SessionStopped(RuntimeError):
+    pass
+
+def process_start_ticks(pid):
+    try:
+        # /proc stat field 22; comm may contain spaces or parentheses.
+        return Path("/proc").joinpath(str(pid), "stat").read_text().rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError):
+        return None
 
 def data_root():
     return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "firestorm-hybrid"
@@ -351,6 +365,7 @@ class Manager:
         self._session_process = None
         self._stop_requested = threading.Event()
         self.interactive_sessions = False
+        self._recoverable_launch = False
         self.prefix = self.root / "prefix"
         self.config = self.root / "settings.json"
         self.logdir = self.root / "logs"
@@ -372,8 +387,77 @@ class Manager:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
-                raise RuntimeError("Another managed Firestorm session is running.") from exc
+                raise SessionBusy("Another managed Firestorm session is running. Firestorm is already running or performing setup; close it normally or open Recovery.") from exc
+            # Only the lock owner may discard obsolete session records.
+            for name in ("active-session.json", "stop-request.json"):
+                try:
+                    (self.root / name).unlink(missing_ok=True)
+                except OSError:
+                    pass
             yield
+
+    def _write_session_record(self, name, data):
+        fd, tmp = tempfile.mkstemp(dir=self.root)
+        try:
+            with os.fdopen(fd, "w") as handle:
+                json.dump(data, handle)
+            os.replace(tmp, self.root / name)
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+
+    def _read_session_record(self, name):
+        try:
+            with (self.root / name).open() as handle:
+                data = json.loads(handle.read(4097))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError, UnicodeError):
+            return {}
+
+    def _active_session_record(self):
+        record = self._read_session_record("active-session.json")
+        pid = record.get("owner")
+        token = record.get("token")
+        ticks = record.get("start_ticks")
+        if (type(pid) is int and pid > 1 and isinstance(token, str)
+                and re.fullmatch(r"[0-9a-f]{32}", token)
+                and isinstance(ticks, str) and process_start_ticks(pid) == ticks):
+            return record
+        return {}
+
+    def session_status(self):
+        # Never remove or replace the lock inode. The lock is authoritative;
+        # a missing/invalid record only means remote recovery is unavailable.
+        try:
+            with (self.root / "session.lock").open("a") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    record = self._active_session_record()
+                    return {"state": "active", "recoverable": bool(record),
+                            "owner_pid": record.get("owner"),
+                            "stop_pending": bool(record) and self._read_session_record("stop-request.json").get("token") == record["token"]}
+                return {"state": "idle", "recoverable": False, "owner_pid": None, "stop_pending": False}
+        except OSError:
+            return {"state": "unknown", "recoverable": False, "owner_pid": None, "stop_pending": False}
+
+    def request_background_stop(self, token):
+        # A caller must use the exact session token observed BEFORE confirmation.
+        # This is a cooperative request; the caller never signals any PID.
+        status = self.session_status()
+        record = self._active_session_record()
+        if status["state"] != "active" or not record or record["token"] != token:
+            return False
+        self._write_session_record("stop-request.json", {"token": token})
+        return True
+
+    @contextlib.contextmanager
+    def recoverable_launch(self):
+        previous = self._recoverable_launch
+        self._recoverable_launch = True
+        try:
+            yield
+        finally:
+            self._recoverable_launch = previous
 
     def save(self):
         fd, tmp = tempfile.mkstemp(dir=self.root)
@@ -811,12 +895,25 @@ class Manager:
             proc = subprocess.Popen(command, env=env, cwd=cwd, stdout=handle,
                                     stderr=subprocess.STDOUT, start_new_session=True)
             self._session_process = proc
+        token = None
+        if self._recoverable_launch:
+            try:
+                candidate = secrets.token_hex(16)
+                ticks = process_start_ticks(os.getpid())
+                if ticks is not None:
+                    self._write_session_record("active-session.json", {"token": candidate, "owner": os.getpid(), "start_ticks": ticks})
+                    token = candidate
+            except OSError:
+                # Failure to publish recovery information must not break Play.
+                pass
         try:
             while True:
                 try:
                     code = proc.wait(timeout=0.5)
                     break
                 except subprocess.TimeoutExpired:
+                    if token and self._read_session_record("stop-request.json").get("token") == token:
+                        self.request_session_stop()
                     if self._stop_requested.is_set():
                         try:
                             code = proc.wait(timeout=10)
@@ -830,9 +927,15 @@ class Manager:
                             code = proc.wait()
                         break
             if self._stop_requested.is_set():
-                raise RuntimeError("Managed session stopped. Check the official launcher before resuming interrupted updates.")
+                raise SessionStopped("Managed session stopped. Check the official launcher before resuming interrupted updates.")
             return subprocess.CompletedProcess(command, code)
         finally:
+            if token:
+                for name in ("active-session.json", "stop-request.json"):
+                    try:
+                        (self.root / name).unlink(missing_ok=True)
+                    except OSError:
+                        pass
             with self._session_guard:
                 self._session_process = None
 
@@ -865,7 +968,7 @@ class Manager:
                     width, height = self.resolution()
                     command = [tool, "-w", str(width), "-h", str(height), "--", *command]
             owner = session_owner if session_owner is not None else self
-            if owner.interactive_sessions:
+            if owner.interactive_sessions or owner._recoverable_launch:
                 result = owner._run_interactive(command, env, cwd, handle)
             else:
                 result = subprocess.run(command, env=env,
@@ -933,7 +1036,8 @@ class Manager:
             exe = self.launcher()
             if exe is None:
                 raise RuntimeError("Install or select the official launcher first.")
-            self.run(exe, emit)
+            with self.recoverable_launch():
+                self.run(exe, emit)
 
     def check_updates(self, preview=False):
         req = urllib.request.Request(RELEASE_API, headers={"User-Agent": "FirestormHybrid/" + VERSION,
@@ -981,7 +1085,8 @@ class Manager:
             try:
                 self.settings.update(webview=profile, gamemode="off",
                                      mangohud="off", gamescope="off")
-                self.run(exe, emit, performance=False)
+                with self.recoverable_launch():
+                    self.run(exe, emit, performance=False)
             finally:
                 self.settings = previous
 
@@ -1089,6 +1194,7 @@ class Manager:
                 "umu": shutil.which("umu-run"), "proton": self.settings["proton"] or "UMU default",
                 "launcher": str(self.launcher() or ""), "logs": str(self.logdir),
                 "session": os.environ.get("XDG_SESSION_TYPE", "unknown"),
+                "session_status": self.session_status(),
                 "play_profile": self.settings["play_profile"],
                 "webview": self.settings["webview"], "installed_proton": self.installed_runners(),
                 "webview_versions": self.webview_inventory(), "recommended_proton": RECOMMENDED_GE,
@@ -1255,6 +1361,11 @@ def gui(manager, smoke=False, quick=False, initial_message="", first_run=False):
         def work():
             try:
                 action(lambda msg: events.put(("message", msg)))
+            except SessionStopped as exc:
+                events.put(("stopped", str(exc)))
+            except SessionBusy as exc:
+                events.put(("message", str(exc)))
+                events.put(("done", ""))
             except Exception as exc:
                 events.put(("error", str(exc)))
             else:
@@ -1291,7 +1402,9 @@ def gui(manager, smoke=False, quick=False, initial_message="", first_run=False):
                     append(message)
                 else:
                     busy = False
-                    if kind == "error":
+                    if kind == "stopped":
+                        append(message)
+                    elif kind == "error":
                         append("Error: " + message)
                         if quick_active:
                             root.deiconify()
@@ -1308,13 +1421,38 @@ def gui(manager, smoke=False, quick=False, initial_message="", first_run=False):
                     refresh()
         except queue.Empty:
             pass
-        stop_button.configure(state="normal" if busy and manager.session_active() and not manager._stop_requested.is_set() else "disabled")
         root.after(150, poll)
+
+    def refresh_session():
+        status_info = manager.session_status()
+        own = busy and manager.session_active()
+        can_stop = (own and not manager._stop_requested.is_set()) or (
+            not busy and status_info["recoverable"] and not status_info["stop_pending"])
+        stop_button.configure(state="normal" if can_stop else "disabled")
+        label = {"idle": "No managed session", "active": "Firestorm session active",
+                 "unknown": "Session status unavailable"}[status_info["state"]]
+        if status_info["stop_pending"]:
+            label += " — stop requested"
+        elif status_info["state"] == "active" and not (own or status_info["recoverable"]):
+            label += " — close normally (older session or setup)"
+        session_label.set(label)
+        root.after(500, refresh_session)
     def stop_session():
-        if manager.session_active() and messagebox.askyesno("Stop Firestorm session", "Stop only this wrapper’s active UMU session? This may interrupt a game or update. Close normally whenever possible."):
-            if manager.request_session_stop():
-                append("Stop requested for the managed session only.")
+        own = busy and manager.session_active()
+        record = manager._active_session_record() if not own and not busy else {}
+        if not own and not record:
+            return
+        if not messagebox.askyesno("Stop Firestorm session", "Stop only the managed Firestorm session? This may interrupt a game or update. Close normally whenever possible."):
+            return
+        try:
+            accepted = manager.request_session_stop() if own else manager.request_background_stop(record["token"])
+            if accepted:
+                append("Stop requested for the managed session only. Wait for the session lock to release.")
                 stop_button.configure(state="disabled")
+            else:
+                append("Session already ended or changed; no stop request sent.")
+        except OSError:
+            messagebox.showerror("Session recovery", "Could not write the stop request. Close the original session normally.")
     def close():
         if busy:
             if manager.session_active():
@@ -1339,8 +1477,12 @@ def gui(manager, smoke=False, quick=False, initial_message="", first_run=False):
     x11 = ttk.Button(recovery, text="X11 recovery", command=lambda: start(lambda emit: manager.launch_safe(emit, profile="x11")))
     x11.pack(side="left", padx=4)
     buttons.append(x11)
-    stop_button = ttk.Button(frame, text="Stop active session", command=stop_session, state="disabled")
-    stop_button.pack(anchor="e", pady=(8, 0))
+    session_controls = ttk.Frame(frame)
+    session_controls.pack(fill="x", pady=(8, 0))
+    session_label = tk.StringVar(value="Checking managed session")
+    ttk.Label(session_controls, textvariable=session_label, style="Muted.TLabel", wraplength=440).pack(side="left")
+    stop_button = ttk.Button(session_controls, text="Stop active session", command=stop_session, state="disabled")
+    stop_button.pack(side="right")
     footer = ttk.Frame(recovery_page)
     footer.pack(fill="x")
     ttk.Button(launch_page, text="Official download page", command=lambda: webbrowser.open(DOWNLOAD_PAGE)).pack(anchor="w", pady=2)
@@ -1526,6 +1668,7 @@ def gui(manager, smoke=False, quick=False, initial_message="", first_run=False):
         print("GUI smoke test passed.")
         return
     poll()
+    refresh_session()
     if quick:
         def direct_open():
             nonlocal quick_active
@@ -1550,6 +1693,12 @@ def quick_launch(manager, emit=print, settings_ui=gui):
         return
     try:
         manager.launch(emit)
+    except SessionBusy:
+        message = "Firestorm is already running or performing setup. Close the existing session normally, or use Stop active session if available."
+        emit(message)
+        settings_ui(manager, initial_message=message)
+    except SessionStopped as exc:
+        emit(str(exc))
     except Exception as exc:
         emit("Firestorm: " + str(exc))
         settings_ui(manager, initial_message="Launch failed: " + str(exc))
@@ -1582,6 +1731,9 @@ def main():
     comparison.add_argument("executable")
     comparison.add_argument("--runner", required=True, help="Absolute local Proton directory")
     commands.add_parser("status")
+    commands.add_parser("session-status", help="Inspect the managed session lock without signalling processes.")
+    stop = commands.add_parser("stop-session", help="Request stop of the current recoverable managed launch.")
+    stop.add_argument("--confirm", action="store_true", required=True, help="Confirm interruption of the current managed session.")
     commands.add_parser("doctor")
     commands.add_parser("play-profile-report", help="Compare saved Normal/Safe/X11 configuration without running a game.")
     commands.add_parser("graphics-report", help="Optional bounded host Vulkan probe; no raw output.")
@@ -1678,6 +1830,13 @@ def main():
             print(json.dumps(manager.installed_runners(), indent=2))
         elif args.command == "repair":
             manager.repair_component(args.component)
+        elif args.command == "session-status":
+            print(json.dumps(manager.session_status(), indent=2))
+        elif args.command == "stop-session":
+            record = manager._active_session_record()
+            if not record or not manager.request_background_stop(record["token"]):
+                raise RuntimeError("No recoverable managed session. Close the original session normally.")
+            print("Stop requested; wait for session-status to become idle.")
         elif args.command == "status":
             print(json.dumps(manager.status(), indent=2))
         elif args.command == "install":
