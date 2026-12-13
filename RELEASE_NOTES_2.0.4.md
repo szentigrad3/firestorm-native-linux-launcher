@@ -1,0 +1,7 @@
+# Firestorm Linux 2.0.4 — recovery candidate
+
+Adds opt-in saved Normal, Safe and X11 Play modes. Safe uses the same temporary recovery configuration as the existing Safe launch button (software WebView2 and no optional performance wrappers). X11 additionally requires an available X display. Both keep the selected Proton and existing prefix. Normal remains the default for new and existing installations. OpenGL remains temporary recovery only. Adds privacy-filtered profile comparison and an optional bounded host Vulkan summary probe. No automatic runner change or confirmed rendering fix. Existing Steam Deck and CachyOS working configurations are preserved by default. See issue #3 for reporter-specific Proton Experimental + Safe launch success.
+
+### Managed background session recovery
+
+Normal Play retains the existing exclusive prefix lock. Duplicate Play attempts now explain that Firestorm is already running. Settings displays live session status and offers Stop active session for recoverable 2.0.4 launches. A confirmed stop is a cooperative request to the original controller, which signals only its own process group. Older sessions and setup operations without a recovery record must be closed normally; the lock is never removed or forcibly bypassed. Close normally whenever possible, and wait until status is idle before restarting. CLI: `launcher.py session-status` and `launcher.py stop-session --confirm` (using the installed wrapper). This does not guarantee termination of detached processes outside the managed group.

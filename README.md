@@ -77,3 +77,11 @@ Version 2.0.2 accepts a game folder, its parent (bounded search) or the executab
 ## Version 2.0.3
 
 Recovery now accepts renamed executable selections and offers a Gaming Mode presence report. Direct game comparison is an opt-in experiment using a separate prefix for each selected local Proton path. Close the official launcher and any other game session first. The game may modify its own files; only run a trusted client. This does not perform an update or authenticate on your behalf. The official launcher remains the normal Play route. A Steam Deck reporter subsequently reached character selection after updating and restoring the recommended runner. This does not establish a specific code-level authentication or Gaming Mode fix.
+
+## Upcoming 2.0.4
+
+An opt-in saved Play mode (Normal, Safe or X11) lets users retain the existing Safe launch behavior for the usual desktop and Steam shortcuts. Normal remains the default. Select Proton and Play mode in Compatibility, save settings, then use normal Play. Safe disables optional performance wrappers and uses software WebView2 without changing the existing prefix. X11 additionally needs an X display; OpenGL is still temporary recovery only. Recovery offers a saved-profile comparison and optional host graphics check. See [issue #3](https://github.com/szentigrad3/firestorm-native-linux-launcher/issues/3) for the reporter's working Proton Experimental + Safe launch setup. No general black-screen fix is confirmed.
+
+### Managed background session recovery
+
+Normal Play retains the existing exclusive prefix lock. Duplicate Play attempts now explain that Firestorm is already running. Settings displays live session status and offers Stop active session for recoverable 2.0.4 launches. A confirmed stop is a cooperative request to the original controller, which signals only its own process group. Older sessions and setup operations without a recovery record must be closed normally; the lock is never removed or forcibly bypassed. Close normally whenever possible, and wait until status is idle before restarting. CLI: `launcher.py session-status` and `launcher.py stop-session --confirm` (using the installed wrapper). This does not guarantee termination of detached processes outside the managed group.
