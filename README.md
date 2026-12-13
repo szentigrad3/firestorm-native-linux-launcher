@@ -2,7 +2,7 @@
 
 Unofficial Linux integration for the original Windows [Firestorm launcher](https://firestorm-servers.com). Version 2 uses the genuine launcher inside a managed UMU/GE-Proton environment rather than recreating its account, expansion and update interfaces.
 
-**Status: [2.0.3 is published and stable](https://github.com/szentigrad3/firestorm-native-linux-launcher/releases/tag/v2.0.3).** Steam Deck community testing has confirmed normal Steam-shortcut launch through Midnight character selection. Alpha 16 has been confirmed working by the maintainer on CachyOS, including World of Warcraft gameplay. The known-working build is preserved on [fallback-v2-alpha16](https://github.com/szentigrad3/firestorm-native-linux-launcher/tree/fallback-v2-alpha16). The simplified RC2 startup and installer were also confirmed on CachyOS; the exact tested source is retained on [fallback-v2-rc2](https://github.com/szentigrad3/firestorm-native-linux-launcher/tree/fallback-v2-rc2). Legacy 1.0.1 releases remain available and unchanged.
+**Status: [2.0.4 is published and stable](https://github.com/szentigrad3/firestorm-native-linux-launcher/releases/tag/v2.0.4).** Steam Deck community testing has confirmed normal Steam-shortcut launch through Midnight character selection. Alpha 16 has been confirmed working by the maintainer on CachyOS, including World of Warcraft gameplay. The known-working build is preserved on [fallback-v2-alpha16](https://github.com/szentigrad3/firestorm-native-linux-launcher/tree/fallback-v2-alpha16). The simplified RC2 startup and installer were also confirmed on CachyOS; the exact tested source is retained on [fallback-v2-rc2](https://github.com/szentigrad3/firestorm-native-linux-launcher/tree/fallback-v2-rc2). Legacy 1.0.1 releases remain available and unchanged.
 
 ## Installation
 
@@ -10,7 +10,7 @@ Development builds are available from [GitHub Actions](https://github.com/szenti
 
 Three packaging formats share the same installer and managed data:
 
-- Single-file Python archive: run `python3 firestorm-linux-2.0.3.pyz`.
+- Single-file Python archive: run `python3 firestorm-linux-2.0.4.pyz`.
 - Standard tar.gz: extract it and run `sh install.sh`.
 - x86-64 AppImage: make executable and run it, or set `APPIMAGE_EXTRACT_AND_RUN=1` to avoid FUSE.
 
@@ -52,7 +52,7 @@ For existing 2.0 alpha and release-candidate users, close Firestorm before upgra
 ## Troubleshooting
 
 - Blank window: close the active session, use **Safe launch**, or check the installation status if the launcher has not yet been installed. X11 and OpenGL recovery are optional; OpenGL recovery affects the full session and is not recommended for gameplay.
-- Frozen window: if launched from Settings or controlled-launch, restore the controller and use **Stop active session** with confirmation. A normal windowless Play session has no GUI stop button; close the official window normally or use the desktop window manager for a freeze. A separately opened settings window does not control an existing session.
+- Frozen window: if launched from Settings or controlled-launch, restore the controller and use **Stop active session** with confirmation. For recoverable 2.0.4 windowless Play sessions, open a separate Settings window to see live session status and request Stop active session. Close normally whenever possible. Older sessions or setup operations without recovery support still require normal closure.
 - Diagnostics: use **Export diagnostics** for a limited report. Review local raw logs for personal data before sharing.
 - Updates: **Firestorm Linux Updates** handles the wrapper, while the genuine Firestorm program handles its own launcher and game updates.
 
@@ -60,7 +60,7 @@ For existing 2.0 alpha and release-candidate users, close Firestorm before upgra
 
 Automated checks cover package reproducibility, installer/upgrade/rollback behavior, prefix preservation, desktop shortcuts, process recovery, and real graphical controller smoke tests. AppImage installation and upgrade passed in extract-and-run mode. Alpha 16 official dashboard and gameplay, and RC2 installation and direct startup, are maintainer-confirmed on CachyOS. Steam-client shortcut launch through Midnight character selection is community-confirmed on Steam Deck with 2.0.3; Gaming Mode and in-world gameplay await explicit confirmation. Official launcher self-update, game patching and native FUSE mounting remain unverified. Other distribution gameplay has not been independently qualified. The v1 native addon catalogue is not reproduced by the hybrid wrapper; availability of equivalent features depends on the official launcher.
 
-See [release notes](RELEASE_NOTES_2.0.3.md) and [hybrid/README.md](hybrid/README.md) for technical commands and historical development notes.
+See [release notes](RELEASE_NOTES_2.0.4.md) and [hybrid/README.md](hybrid/README.md) for technical commands and historical development notes.
 
 ## Disclaimer
 
@@ -78,9 +78,9 @@ Version 2.0.2 accepts a game folder, its parent (bounded search) or the executab
 
 Recovery now accepts renamed executable selections and offers a Gaming Mode presence report. Direct game comparison is an opt-in experiment using a separate prefix for each selected local Proton path. Close the official launcher and any other game session first. The game may modify its own files; only run a trusted client. This does not perform an update or authenticate on your behalf. The official launcher remains the normal Play route. A Steam Deck reporter subsequently reached character selection after updating and restoring the recommended runner. This does not establish a specific code-level authentication or Gaming Mode fix.
 
-## Upcoming 2.0.4
+## Version 2.0.4
 
-An opt-in saved Play mode (Normal, Safe or X11) lets users retain the existing Safe launch behavior for the usual desktop and Steam shortcuts. Normal remains the default. Select Proton and Play mode in Compatibility, save settings, then use normal Play. Safe disables optional performance wrappers and uses software WebView2 without changing the existing prefix. X11 additionally needs an X display; OpenGL is still temporary recovery only. Recovery offers a saved-profile comparison and optional host graphics check. See [issue #3](https://github.com/szentigrad3/firestorm-native-linux-launcher/issues/3) for the reporter's working Proton Experimental + Safe launch setup. No general black-screen fix is confirmed.
+An opt-in saved Play mode (Normal, Safe or X11) lets users retain the existing Safe launch behavior for the usual desktop and Steam shortcuts. Normal remains the default. Select Proton and Play mode in Compatibility, save settings, then use normal Play. Safe disables optional performance wrappers and uses software WebView2 without changing the existing prefix. X11 additionally needs an X display; OpenGL is still temporary recovery only. Recovery offers a saved-profile comparison and optional host graphics check. See [issue #3](https://github.com/szentigrad3/firestorm-native-linux-launcher/issues/3) for the reporter's working Proton Experimental + Safe launch setup. No general black-screen fix is confirmed. The revised 2.0.4 candidate passed all seven CI jobs, including exact 2.0.3 upgrade and rollback, and the maintainer confirmed it works on CachyOS.
 
 ### Managed background session recovery
 
